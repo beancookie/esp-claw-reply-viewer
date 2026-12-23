@@ -1,4 +1,4 @@
--- Child job: synthesize one reply into an MP3/WAV file over HTTP.
+-- Child job: synthesize one reply into a WAV/MP3 file over HTTP.
 --
 -- `tts.lua` starts this script with `thread.start` so the blocking HTTP
 -- request never stalls the page loop. The script posts the raw reply text and
@@ -78,7 +78,7 @@ local function run(options)
     if not output then
         return fail("invalid_args", "output_path is required")
     end
-    local format = options.format == "wav" and "wav" or "mp3"
+    local format = options.format == "mp3" and "mp3" or "wav"
     local voice = trimmed_arg(options.voice, MAX_NAME_BYTES) or DEFAULT_VOICE
     local model = trimmed_arg(options.model, MAX_NAME_BYTES) or DEFAULT_MODEL
     local api_key = options.api_key

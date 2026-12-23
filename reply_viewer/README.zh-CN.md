@@ -75,7 +75,7 @@
 
 ## 语音播报
 
-语音播报使用 [`tts`](../tts/README.md) 中的局域网 Kokoro TTS 服务，通过 Docker 部署在同一局域网的本机或服务器上。页面在 Lua 子任务中把回复的原始文本、可选来源标签和播放参数发送到 `POST /v1/audio/speech`，因此下载过程不会阻塞页面绘制、翻页或电量刷新；下载完成后通过 `audio.player` 异步播放服务返回的 MP3（或 WAV）。
+语音播报使用 [`tts`](../tts/README.md) 中的局域网 Kokoro TTS 服务，通过 Docker 部署在同一局域网的本机或服务器上。页面在 Lua 子任务中把回复的原始文本、可选来源标签和播放参数发送到 `POST /v1/audio/speech`，因此下载过程不会阻塞页面绘制、翻页或电量刷新；下载完成后通过 `audio.player` 异步播放服务返回的 WAV（或 MP3）。
 
 - 播报范围：完成的 Agent 文本回复以及通过 `notify.push` 推送的消息；仅页面在前台显示时播报。若其他前台 App 占用屏幕，回复只保存不抢占，下次打开本页面时对尚未播报的最新回复播报一次。
 - 新回复会打断正在进行的合成或播放，只播报最新一条；不播报用户提问。
@@ -91,7 +91,7 @@
   "tts_enabled": true,
   "tts_url": "http://172.16.1.14:5000/v1/audio/speech",
   "tts_voice": "zf_001",
-  "tts_format": "mp3",
+  "tts_format": "wav",
   "tts_speed": 1.0,
   "tts_volume": 80,
   "tts_max_chars": 300,
@@ -106,9 +106,9 @@
 | `tts_url` | `http://172.16.1.14:5000/v1/audio/speech` | OpenAI 兼容语音接口；主机需通过 `search_http_allowlist` |
 | `tts_voice` | `zf_001` | TTS 服务提供的 Kokoro 音色 ID（例如 `zf_001` 或 `zm_010`）；旧的 `zh_CN-huayan-medium` 会映射到服务默认音色 |
 | `tts_model` | `tts-1` | 请求中的 `model` 字段 |
-| `tts_format` | `mp3` | 请求的音频格式，`mp3` 或 `wav` |
+| `tts_format` | `wav` | 请求的音频格式，`wav` 或 `mp3`；设备播报推荐 `wav` |
 | `tts_speed` | `1.0` | 传给局域网服务，限制在 `0.5..2.0` |
-| `tts_volume` | `80` | 页面播报时的全局音量百分比 `0..100`，关闭页面时恢复原值 |
+| `tts_volume` | `80` | 页面播报时的全局音量百分比 `0..100`，每次播放结束或关闭页面时恢复原值 |
 | `tts_max_chars` | `300` | 传给局域网服务的播报正文上限，`20..2000` 个 UTF-8 字符 |
 | `tts_timeout_ms` | `90000` | 合成请求超时 `1000..120000` 毫秒 |
 | `tts_api_key` | 空 | 可选 Bearer 令牌 |
@@ -119,7 +119,7 @@
 
 - 支持触摸输入的显示屏，分辨率至少 160x160。布局通过 `display_shape` 库适配矩形、圆角及圆形屏幕。
 - `display` Lua 模块和路由器。IM 集成必须发布入站文本 `message` 事件和 Agent `out_message` 事件（与投递规则所消费的事件相同）。
-- 语音播报需要包含 `player` 和 `mp3` 解码器的 `audio` 模块、`thread` 与 `http` Lua 模块、ESP-VoCat v1.0 上用于功放使能的 `gpio` 模块，并且 `search_http_allowlist` 允许访问局域网 TTS 主机（`*` 或 `172.16.1.*`）。缺少这些能力时页面仍可正常显示。
+- 语音播报需要包含 `player` 的 `audio` 模块（直接支持 WAV 播放；使用 MP3 时还需要 `mp3` 解码器）、`thread` 与 `http` Lua 模块、ESP-VoCat v1.0 上用于功放使能的 `gpio` 模块，并且 `search_http_allowlist` 允许访问局域网 TTS 主机（`*` 或 `172.16.1.*`）。缺少这些能力时页面仍可正常显示。
 - 中文显示需要 `/system/fonts/NotoSansSC-Regular-sub.ttf`。缺少时页面回退到内置 ASCII 字体，并将标签切换为英文。
 
 ## 安装与维护

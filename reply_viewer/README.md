@@ -145,7 +145,7 @@ Voice playback uses the local Kokoro TTS service in
 in the same LAN. The page sends each reply's raw text, optional source label
 and playback options to `POST /v1/audio/speech` from a child Lua job so
 downloading audio never blocks rendering, paging or battery updates, then plays
-the returned MP3 (or WAV) with `audio.player`.
+the returned WAV (or MP3) with `audio.player`.
 
 - Scope: completed Agent text replies and messages pushed through
   `notify.push`. Only the foreground page speaks; if another App owns the
@@ -176,7 +176,7 @@ accepts the same keys, and `config.json` takes priority over `args`:
   "tts_enabled": true,
   "tts_url": "http://172.16.1.14:5000/v1/audio/speech",
   "tts_voice": "zf_001",
-  "tts_format": "mp3",
+  "tts_format": "wav",
   "tts_speed": 1.0,
   "tts_volume": 80,
   "tts_max_chars": 300,
@@ -191,9 +191,9 @@ accepts the same keys, and `config.json` takes priority over `args`:
 | `tts_url` | `http://172.16.1.14:5000/v1/audio/speech` | OpenAI-compatible speech endpoint; host must pass `search_http_allowlist` |
 | `tts_voice` | `zf_001` | Kokoro voice id served by the LAN service (for example `zf_001` or `zm_010`); the legacy `zh_CN-huayan-medium` maps to the service default |
 | `tts_model` | `tts-1` | Request `model` field |
-| `tts_format` | `mp3` | Requested audio format, `mp3` or `wav` |
+| `tts_format` | `wav` | Requested audio format, `wav` or `mp3`; WAV is recommended for device playback |
 | `tts_speed` | `1.0` | Passed to the LAN service, clamped to `0.5..2.0` |
-| `tts_volume` | `80` | Global output volume percentage while the page speaks, `0..100`; restored on close |
+| `tts_volume` | `80` | Global output volume percentage while the page speaks, `0..100`; restored after playback or when the page closes |
 | `tts_max_chars` | `300` | Spoken body limit handed to the LAN service, `20..2000` UTF-8 characters |
 | `tts_timeout_ms` | `90000` | Synthesis request budget, `1000..120000` ms |
 | `tts_api_key` | empty | Optional bearer token |
@@ -214,10 +214,11 @@ only the active reply's file is kept.
 - The `display` Lua module and the router. The IM integration must publish
   incoming text `message` events and the Agent `out_message` event (the same
   events its delivery rules consume).
-- For voice playback: an `audio` module build with `player` and the `mp3`
-  decoder, the `thread` and `http` Lua modules, the `gpio` module on
-  ESP-VoCat v1.0 boards for PA enable, and `search_http_allowlist` allowing the
-  LAN TTS host (`*` or `172.16.1.*`). The page still works without them.
+- For voice playback: an `audio` module build with `player` (WAV playback is
+  built in; MP3 additionally needs the `mp3` decoder), the `thread` and `http`
+  Lua modules, the `gpio` module on ESP-VoCat v1.0 boards for PA enable, and
+  `search_http_allowlist` allowing the LAN TTS host (`*` or `172.16.1.*`). The
+  page still works without them.
 - `/system/fonts/NotoSansSC-Regular-sub.ttf` for Chinese text. Without it the
   page falls back to the built-in ASCII font and switches its labels to
   English.

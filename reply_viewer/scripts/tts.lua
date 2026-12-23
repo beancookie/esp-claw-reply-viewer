@@ -19,7 +19,7 @@ local M = {}
 M.CONFIG_DEFAULT_URL = "http://172.16.1.14:5000/v1/audio/speech"
 M.CONFIG_DEFAULT_VOICE = "zf_001"
 M.CONFIG_DEFAULT_MODEL = "tts-1"
-M.CONFIG_DEFAULT_FORMAT = "mp3"
+M.CONFIG_DEFAULT_FORMAT = "wav"
 M.CONFIG_DEFAULT_SPEED = 1.0
 M.CONFIG_DEFAULT_VOLUME = 80
 M.CONFIG_DEFAULT_MAX_CHARS = 300
@@ -29,7 +29,7 @@ M.MAX_CHARS_MIN, M.MAX_CHARS_MAX = 20, 2000
 M.TIMEOUT_MS_MIN, M.TIMEOUT_MS_MAX = 1000, 120000
 M.SPEED_MIN, M.SPEED_MAX = 0.5, 2.0
 M.VOLUME_MIN, M.VOLUME_MAX = 0, 100
-M.MAX_AUDIO_BYTES = 4 * 1024 * 1024
+M.MAX_AUDIO_BYTES = 8 * 1024 * 1024
 M.POLL_MS = 120
 M.TTS_DIR = "tts"
 M.TTS_SPOKEN_FILE = "tts_spoken"
@@ -394,6 +394,7 @@ function Controller:_abort(path, message)
         os.remove(path)
     end
     self.reply_name = nil
+    self:_restore_volume()
     self:_cleanup_audio_dir(nil)
 end
 

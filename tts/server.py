@@ -2,8 +2,8 @@
 
 The device calls ``POST /v1/audio/speech`` with raw reply text and an optional
 source label. The service strips Markdown/code/links, composes the spoken text
-(label first, then body), truncates the body to ``max_chars`` and returns MP3
-(default) or WAV audio. The Kokoro ONNX v1.1-zh model and voice library are
+(label first, then body), truncates the body to ``max_chars`` and returns WAV
+(default) or MP3 audio. The Kokoro ONNX v1.1-zh model and voice library are
 downloaded on first start and reused offline.
 """
 from __future__ import annotations
@@ -103,7 +103,7 @@ class SpeechRequest(BaseModel):
     model: Optional[str] = None
     input: str = Field(..., min_length=1)
     voice: Optional[str] = None
-    response_format: str = "mp3"
+    response_format: str = "wav"
     speed: float = 1.0
     label: Optional[str] = None
     max_chars: Optional[int] = None
@@ -351,7 +351,7 @@ def speech(request: SpeechRequest):
     if voice_name in LEGACY_VOICE_ALIASES:
         voice_name = DEFAULT_VOICE
 
-    audio_format = (request.response_format or "mp3").strip().lower()
+    audio_format = (request.response_format or "wav").strip().lower()
     if audio_format not in SUPPORTED_FORMATS:
         raise HTTPException(status_code=400, detail="response_format must be mp3 or wav")
 

@@ -2,9 +2,10 @@
 
 Small OpenAI-compatible text-to-speech service for the reply page's voice
 playback. It receives raw reply text and an optional source label, strips
-Markdown/code/links, composes the spoken text, and returns MP3 (default) or WAV
-audio. It runs Kokoro ONNX v1.1-zh in Docker, downloads the model files on
-first start, and serves other devices on the LAN.
+Markdown/code/links, composes the spoken text, and returns WAV (default) or MP3
+audio. WAV is the preferred format for the reply page because it plays directly
+on the device. It runs Kokoro ONNX v1.1-zh in Docker, downloads the model files
+on first start, and serves other devices on the LAN.
 
 ## API
 
@@ -22,7 +23,7 @@ Request body:
   "label": "定时任务：热点速递",
   "max_chars": 300,
   "voice": "zf_001",
-  "response_format": "mp3",
+  "response_format": "wav",
   "speed": 1.0
 }
 ```
@@ -43,7 +44,7 @@ Request body:
   in the Kokoro v1.1-zh voice library (for example `zf_001`, `zm_010`,
   `af_maple`). The legacy Piper id `zh_CN-huayan-medium` maps to the default
   voice for compatibility with existing device configuration.
-- `response_format` is `mp3` or `wav`; `speed` is `0.5..2.0`.
+- `response_format` is `wav` (default) or `mp3`; `speed` is `0.5..2.0`.
 - `model` is accepted for compatibility and ignored.
 - Responses carry `Content-Type: audio/mpeg` or `audio/wav`, `X-TTS-Voice`,
   `X-Audio-Format`, and `X-Spoken-Chars` with the final spoken text length.
@@ -65,8 +66,8 @@ host:
 curl http://127.0.0.1:5000/health
 curl -X POST http://127.0.0.1:5000/v1/audio/speech \
   -H "Content-Type: application/json" \
-  -d '{"input":"**你好**，这是一条测试消息。[链接](https://example.com)","label":"定时任务：热点速递","max_chars":300,"voice":"zf_001","response_format":"mp3"}' \
-  --output test.mp3
+  -d '{"input":"**你好**，这是一条测试消息。[链接](https://example.com)","label":"定时任务：热点速递","max_chars":300,"voice":"zf_001","response_format":"wav"}' \
+  --output test.wav
 ```
 
 For another PC on the LAN, replace `127.0.0.1` with the host's LAN address
@@ -86,11 +87,12 @@ host firewall. The reply page's default `tts_url` is
 | `KOKORO_VOICES_URL` | `https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.1-zh.bin` | Download URL for the voice library |
 | `KOKORO_VOCAB_URL` | `https://hf-mirror.com/hexgrad/Kokoro-82M-v1.1-zh/raw/main/config.json` | Download URL for the vocabulary config |
 
-The image installs `espeak-ng` for phonemization and encodes MP3 in-process with
-`lameenc` (no `ffmpeg` required). The model files are fetched once from the
-Kokoro ONNX release and vocabulary config URL, written atomically into the
-volume, and reused offline. `GET /health` returns `503` while the Kokoro engine
-is still downloading or loading; check `docker compose logs` for the reason.
+The image installs `espeak-ng` for phonemization, returns WAV directly and
+encodes optional MP3 in-process with `lameenc` (no `ffmpeg` required). The model
+files are fetched once from the Kokoro ONNX release and vocabulary config URL,
+written atomically into the volume, and reused offline. `GET /health` returns
+`503` while the Kokoro engine is still downloading or loading; check
+`docker compose logs` for the reason.
 
 ## Files
 
