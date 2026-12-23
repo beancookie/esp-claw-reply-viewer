@@ -5,7 +5,7 @@ __pycache__/
 venv/
 
 # Local Docker / model data
-tools/lan_tts/data/
+lan_tts/data/
 models/
 
 # Editor / OS

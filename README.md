@@ -4,9 +4,9 @@
 
 A standalone project combining two ESP-Claw companion components:
 
-- **Reply Page** (`apps/reply_viewer/`) — an ESP-Claw DATA-area Lua App that
+- **Reply Page** (`reply_viewer/`) — an ESP-Claw DATA-area Lua App that
   shows the latest Agent reply and paired user question on a round screen.
-- **LAN Kokoro TTS** (`tools/lan_tts/`) — a Dockerized, OpenAI-compatible
+- **LAN Kokoro TTS** (`lan_tts/`) — a Dockerized, OpenAI-compatible
   Kokoro ONNX speech service that speaks Agent replies and scheduled-task pushes
   for the Reply Page.
 
@@ -18,22 +18,22 @@ while it is the foreground App.
 
 | Path | Purpose |
 | --- | --- |
-| `apps/reply_viewer/` | Reply Page App, router scripts, deployment helper and documentation |
-| `tools/lan_tts/` | Kokoro TTS FastAPI service, Docker image and deployment files |
-| `tools/mcp_device/client.py` | Device MCP client used by `apps/reply_viewer/deploy.py` |
+| `reply_viewer/` | Reply Page App, router scripts, deployment helper and documentation |
+| `lan_tts/` | Kokoro TTS FastAPI service, Docker image and deployment files |
+| `mcp_client.py` | Device MCP client used by `reply_viewer/deploy.py` |
 
 Each component keeps its own detailed documentation:
 
-- [Reply Page (English)](apps/reply_viewer/README.md) /
-  [Reply Page（中文）](apps/reply_viewer/README.zh-CN.md)
-- [LAN Kokoro TTS](tools/lan_tts/README.md)
+- [Reply Page (English)](reply_viewer/README.md) /
+  [Reply Page（中文）](reply_viewer/README.zh-CN.md)
+- [LAN Kokoro TTS](lan_tts/README.md)
 
 ## Quick start
 
 ### 1. Start the LAN TTS service
 
 ```bash
-cd tools/lan_tts
+cd lan_tts
 docker compose up -d --build
 curl http://127.0.0.1:5000/health
 ```
@@ -48,10 +48,10 @@ on the LAN call it.
 From the repository root, with the device reachable over Wi-Fi:
 
 ```bash
-python apps/reply_viewer/deploy.py http://<device-ip>
-python apps/reply_viewer/deploy.py http://<device-ip> --show "test reply"
-python apps/reply_viewer/deploy.py http://<device-ip> --status
-python apps/reply_viewer/deploy.py http://<device-ip> --remove
+python reply_viewer/deploy.py http://<device-ip>
+python reply_viewer/deploy.py http://<device-ip> --show "test reply"
+python reply_viewer/deploy.py http://<device-ip> --status
+python reply_viewer/deploy.py http://<device-ip> --remove
 ```
 
 Configure the TTS endpoint and voice in `<DATA>/reply_viewer/config.json`

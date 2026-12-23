@@ -8,10 +8,10 @@ normally.
 
 Usage from the repository root:
 
-    python apps/reply_viewer/deploy.py http://<device-ip>
-    python apps/reply_viewer/deploy.py http://<device-ip> --show "test text"
-    python apps/reply_viewer/deploy.py http://<device-ip> --status
-    python apps/reply_viewer/deploy.py http://<device-ip> --remove
+    python reply_viewer/deploy.py http://<device-ip>
+    python reply_viewer/deploy.py http://<device-ip> --show "test text"
+    python reply_viewer/deploy.py http://<device-ip> --status
+    python reply_viewer/deploy.py http://<device-ip> --remove
 """
 from __future__ import annotations
 
@@ -22,10 +22,10 @@ import sys
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO / "tools" / "mcp_device"))
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
 
-from client import DeviceMCP  # noqa: E402
+from mcp_client import DeviceMCP  # noqa: E402
 
 APP_ID = "reply_viewer"
 PACKAGE = Path(__file__).resolve().parent
