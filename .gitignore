@@ -7,6 +7,9 @@ venv/
 # Local Docker / model data
 tts/data/
 models/
+/kokoro-v1.1-zh.onnx
+/voices-v1.1-zh.bin
+/config.json
 
 # Editor / OS
 .vscode/
