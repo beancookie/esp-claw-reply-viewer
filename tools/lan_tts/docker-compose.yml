@@ -1,0 +1,17 @@
+services:
+  lan-tts:
+    build: .
+    image: esp-claw-lan-tts:latest
+    container_name: esp-claw-lan-tts
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:5000:5000"
+    environment:
+      KOKORO_MODEL_DIR: /data/kokoro
+      KOKORO_DEFAULT_VOICE: zf_001
+      KOKORO_MAX_CHARS: 300
+    volumes:
+      - lan_tts_kokoro:/data/kokoro
+
+volumes:
+  lan_tts_kokoro:

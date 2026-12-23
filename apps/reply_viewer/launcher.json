@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "reply_viewer",
+  "display_name": "Reply Page",
+  "entry": "scripts/main.lua",
+  "icon": "assets/icon.jpg",
+  "args": {},
+  "order": 20,
+  "visible": true,
+  "run_mode": "foreground"
+}
