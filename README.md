@@ -6,7 +6,7 @@ A standalone project combining two ESP-Claw companion components:
 
 - **Reply Page** (`reply_viewer/`) — an ESP-Claw DATA-area Lua App that
   shows the latest Agent reply and paired user question on a round screen.
-- **LAN Kokoro TTS** (`lan_tts/`) — a Dockerized, OpenAI-compatible
+- **LAN Kokoro TTS** (`tts/`) — a Dockerized, OpenAI-compatible
   Kokoro ONNX speech service that speaks Agent replies and scheduled-task pushes
   for the Reply Page.
 
@@ -19,27 +19,27 @@ while it is the foreground App.
 | Path | Purpose |
 | --- | --- |
 | `reply_viewer/` | Reply Page App, router scripts, deployment helper and documentation |
-| `lan_tts/` | Kokoro TTS FastAPI service, Docker image and deployment files |
+| `tts/` | Kokoro TTS FastAPI service, Docker image and deployment files |
 | `mcp_client.py` | Device MCP client used by `reply_viewer/deploy.py` |
 
 Each component keeps its own detailed documentation:
 
 - [Reply Page (English)](reply_viewer/README.md) /
   [Reply Page（中文）](reply_viewer/README.zh-CN.md)
-- [LAN Kokoro TTS](lan_tts/README.md)
+- [LAN Kokoro TTS](tts/README.md)
 
 ## Quick start
 
 ### 1. Start the LAN TTS service
 
 ```bash
-cd lan_tts
+cd tts
 docker compose up -d --build
 curl http://127.0.0.1:5000/health
 ```
 
 The first start downloads the Kokoro v1.1-zh model, voice library and
-vocabulary config into the `lan_tts_kokoro` Docker volume. The service listens
+vocabulary config into the `tts_kokoro` Docker volume. The service listens
 on TCP `5000`; allow inbound connections in the host firewall when other devices
 on the LAN call it.
 

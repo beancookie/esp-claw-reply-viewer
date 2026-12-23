@@ -141,7 +141,7 @@ page opens and again whenever a new reply arrives.
 ## Voice playback
 
 Voice playback uses the local Kokoro TTS service in
-[`lan_tts`](../lan_tts/README.md), deployed with Docker on a PC
+[`tts`](../tts/README.md), deployed with Docker on a PC
 in the same LAN. The page sends each reply's raw text, optional source label
 and playback options to `POST /v1/audio/speech` from a child Lua job so
 downloading audio never blocks rendering, paging or battery updates, then plays
@@ -202,7 +202,7 @@ The page reads these settings when it opens and again whenever a new reply
 arrives. `scripts/tts_worker.lua` runs as a child job that posts the raw text,
 label and request options to the service and downloads the returned audio; all
 text cleanup, label composition, truncation and synthesis happen in the
-`lan_tts` service. The parent page polls the child job and the player
+`tts` service. The parent page polls the child job and the player
 state without blocking. Cached audio lives in `<DATA>/reply_viewer/tts/` and
 only the active reply's file is kept.
 

@@ -28,7 +28,7 @@ from kokoro_onnx import Kokoro
 from misaki import zh
 from pydantic import BaseModel, Field
 
-LOG = logging.getLogger("lan_tts")
+LOG = logging.getLogger("tts")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 MODEL_DIR = Path(os.environ.get("KOKORO_MODEL_DIR", "/data/kokoro"))
@@ -210,7 +210,7 @@ def _download(url: str, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     partial = destination.with_suffix(destination.suffix + ".part")
     LOG.info("downloading %s -> %s", url, destination)
-    request = urllib.request.Request(url, headers={"User-Agent": "esp-claw-lan-tts/2.0"})
+    request = urllib.request.Request(url, headers={"User-Agent": "esp-claw-tts/2.0"})
     try:
         with urllib.request.urlopen(request, timeout=120) as response, open(partial, "wb") as output:
             total = 0

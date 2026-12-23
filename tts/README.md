@@ -58,7 +58,7 @@ docker compose logs -f
 ```
 
 The container listens on `0.0.0.0:5000` and stores the Kokoro model, voice
-library and vocabulary config in the `lan_tts_kokoro` volume. Check it from the
+library and vocabulary config in the `tts_kokoro` volume. Check it from the
 host:
 
 ```bash

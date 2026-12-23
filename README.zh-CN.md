@@ -5,7 +5,7 @@
 独立项目，合并两个 ESP-Claw 配套组件：
 
 - **回复展示 App**（`reply_viewer/`）：运行在 ESP-Claw DATA 分区的 Lua App，在圆屏上显示最新一条 Agent 回复及对应提问。
-- **局域网 Kokoro TTS**（`lan_tts/`）：Docker 部署的 OpenAI 兼容 Kokoro ONNX 语音服务，在回复页位于前台时播报 Agent 回复和定时任务推送。
+- **局域网 Kokoro TTS**（`tts/`）：Docker 部署的 OpenAI 兼容 Kokoro ONNX 语音服务，在回复页位于前台时播报 Agent 回复和定时任务推送。
 
 回复展示 App 无需重新编译固件，监听 IM/路由器事件、只保存最新回复，并通过 HTTP 调用局域网 TTS 服务。
 
@@ -14,26 +14,26 @@
 | 路径 | 用途 |
 | --- | --- |
 | `reply_viewer/` | 回复展示 App、路由脚本、部署工具和说明文档 |
-| `lan_tts/` | Kokoro TTS FastAPI 服务、Docker 镜像和部署文件 |
+| `tts/` | Kokoro TTS FastAPI 服务、Docker 镜像和部署文件 |
 | `mcp_client.py` | `reply_viewer/deploy.py` 使用的设备 MCP 客户端 |
 
 各组件详细说明：
 
 - [回复展示 App（中文）](reply_viewer/README.zh-CN.md) /
   [Reply Page (English)](reply_viewer/README.md)
-- [局域网 Kokoro TTS](lan_tts/README.md)
+- [局域网 Kokoro TTS](tts/README.md)
 
 ## 快速开始
 
 ### 1. 启动局域网 TTS 服务
 
 ```bash
-cd lan_tts
+cd tts
 docker compose up -d --build
 curl http://127.0.0.1:5000/health
 ```
 
-首次启动会把 Kokoro v1.1-zh 模型、音色库和词表配置下载到 `lan_tts_kokoro` Docker 卷。服务监听 TCP `5000`；其他设备调用时需在主机防火墙放行入站连接。
+首次启动会把 Kokoro v1.1-zh 模型、音色库和词表配置下载到 `tts_kokoro` Docker 卷。服务监听 TCP `5000`；其他设备调用时需在主机防火墙放行入站连接。
 
 ### 2. 安装回复展示 App
 
