@@ -585,8 +585,11 @@ function Controller:_finish_playback(success, message)
     local playback = self.playback
     local name = playback and playback.reply or nil
     self:_close_player()
-    self:_abort(playback and playback.output or nil,
-        success and nil or ("tts play failed: " .. tostring(message)))
+    local detail = nil
+    if not success then
+        detail = "tts play failed: " .. tostring(message)
+    end
+    self:_abort(playback and playback.output or nil, detail)
     return name
 end
 
