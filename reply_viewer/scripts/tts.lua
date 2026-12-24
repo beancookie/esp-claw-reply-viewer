@@ -1,15 +1,18 @@
 -- Text-to-speech controller for the reply page.
 --
 -- The page speaks only while it is the foreground App. `tts_worker.lua` sends
--- the raw reply text and optional source label to the LAN Kokoro service in a
+-- the raw reply text and optional source label to the LAN TTS service in a
 -- child job; the service cleans Markdown/URLs, composes the label and body,
--- truncates the body and synthesizes one audio file. This controller only
--- receives that file and plays it asynchronously with `audio.player`. A new
--- reply cancels the old synthesis or playback and replaces the cached audio.
--- Failures are logged and never interrupt page rendering. The last
--- successfully played reply name is stored in `tts_spoken`, so a reply that
--- arrived while another App owned the screen is spoken once when the page next
--- opens.
+-- truncates the body and synthesizes one audio file or one requested segment
+-- of it. This controller owns one reusable `audio.player` per active reply and
+-- an ordered FIFO queue of ready segments: it plays the first segment as soon
+-- as it arrives, keeps at most one next segment prefetched, and hands queued
+-- segments to the same player in sequence. A new reply cancels old
+-- synthesis/playback, closes that player and replaces the queued/cached audio.
+-- Failures are logged and never interrupt page rendering. The
+-- last successfully played reply name is stored in `tts_spoken`, so a reply
+-- that arrived while another App owned the screen is spoken once when the page
+-- next opens.
 
 local storage = require("storage")
 local time = require("time")
@@ -17,20 +20,25 @@ local time = require("time")
 local M = {}
 
 M.CONFIG_DEFAULT_URL = "http://172.16.1.14:5000/v1/audio/speech"
-M.CONFIG_DEFAULT_VOICE = "zf_001"
+M.CONFIG_DEFAULT_ENGINE = ""
+M.CONFIG_DEFAULT_VOICE = ""
 M.CONFIG_DEFAULT_MODEL = "tts-1"
 M.CONFIG_DEFAULT_FORMAT = "wav"
 M.CONFIG_DEFAULT_SPEED = 1.0
-M.CONFIG_DEFAULT_VOLUME = 80
 M.CONFIG_DEFAULT_MAX_CHARS = 300
 M.CONFIG_DEFAULT_TIMEOUT_MS = 90000
+M.CONFIG_DEFAULT_SEGMENT = true
 
 M.MAX_CHARS_MIN, M.MAX_CHARS_MAX = 20, 2000
 M.TIMEOUT_MS_MIN, M.TIMEOUT_MS_MAX = 1000, 120000
 M.SPEED_MIN, M.SPEED_MAX = 0.5, 2.0
-M.VOLUME_MIN, M.VOLUME_MAX = 0, 100
 M.MAX_AUDIO_BYTES = 8 * 1024 * 1024
+M.SEGMENT_RETRY_LIMIT = 1
+M.SEGMENT_RETRY_DELAY_MS = 250
 M.POLL_MS = 120
+-- Keep the amplifier enabled briefly after the player closes so its output
+-- settles before PA is cut, avoiding a turn-off pop.
+M.PA_OFF_DELAY_MS = 100
 M.TTS_DIR = "tts"
 M.TTS_SPOKEN_FILE = "tts_spoken"
 M.TTS_WORKER_FILE = "tts_worker.lua"
@@ -106,7 +114,28 @@ local function sanitize_url(value)
 end
 
 local function sanitize_voice(value)
-    return sanitize_text(value, 128, false)
+    if type(value) ~= "string" then
+        return nil
+    end
+    value = trim(value)
+    if #value > 128 or value:find("%c") then
+        return nil
+    end
+    return value
+end
+
+local function sanitize_engine(value)
+    if type(value) ~= "string" then
+        return nil
+    end
+    value = trim(value):lower()
+    if value == "" or value == "auto" or value == "server" then
+        return ""
+    end
+    if value == "kokoro" or value == "edge" then
+        return value
+    end
+    return nil
 end
 
 local function sanitize_api_key(value)
@@ -126,10 +155,6 @@ end
 
 local function sanitize_speed(value)
     return bounded_number(value, M.SPEED_MIN, M.SPEED_MAX, 2)
-end
-
-local function sanitize_volume(value)
-    return bounded_number(value, M.VOLUME_MIN, M.VOLUME_MAX)
 end
 
 local function sanitize_max_chars(value)
@@ -164,14 +189,15 @@ function M.resolve_settings(config, app_args, log_prefix)
     return {
         enabled = pick("tts_enabled", true, sanitize_bool, config, app_args, log_prefix),
         url = pick("tts_url", M.CONFIG_DEFAULT_URL, sanitize_url, config, app_args, log_prefix),
+        engine = pick("tts_engine", M.CONFIG_DEFAULT_ENGINE, sanitize_engine, config, app_args, log_prefix),
         voice = pick("tts_voice", M.CONFIG_DEFAULT_VOICE, sanitize_voice, config, app_args, log_prefix),
         model = pick("tts_model", M.CONFIG_DEFAULT_MODEL, sanitize_voice, config, app_args, log_prefix),
         api_key = pick("tts_api_key", "", sanitize_api_key, config, app_args, log_prefix),
         format = pick("tts_format", M.CONFIG_DEFAULT_FORMAT, sanitize_format, config, app_args, log_prefix),
         speed = pick("tts_speed", M.CONFIG_DEFAULT_SPEED, sanitize_speed, config, app_args, log_prefix),
-        volume = pick("tts_volume", M.CONFIG_DEFAULT_VOLUME, sanitize_volume, config, app_args, log_prefix),
         max_chars = pick("tts_max_chars", M.CONFIG_DEFAULT_MAX_CHARS, sanitize_max_chars, config, app_args, log_prefix),
         timeout_ms = pick("tts_timeout_ms", M.CONFIG_DEFAULT_TIMEOUT_MS, sanitize_timeout, config, app_args, log_prefix),
+        segment = pick("tts_segment", M.CONFIG_DEFAULT_SEGMENT, sanitize_bool, config, app_args, log_prefix),
     }
 end
 
@@ -235,15 +261,35 @@ function M.new(opts)
         gpio_module = nil,
         gpio_checked = false,
         pa_enabled = false,
+        pa_off_from = nil,
         worker = nil,
+        player = nil,
         playback = nil,
+        queue = {},
+        next_play = 0,
+        segmented = false,
+        segment_count = nil,
+        next_fetch = nil,
+        input_text = nil,
+        input_label = nil,
+        retry_segment = nil,
+        retry_at = nil,
+        retry_attempts = 0,
+        pending_failure = nil,
+        total_spoken_chars = nil,
+        spoken_done = 0,
+        progress_reply = nil,
+        progress_version = 0,
+        progress_ratio = 0,
+        progress_total_chars = nil,
+        progress_active = false,
         last_output_stamp = 0,
         reply_name = nil,
         settings = nil,
         spoken_name = nil,
         poll_at = nil,
-        saved_volume = nil,
-        volume_saved = false,
+        saved_muted = nil,
+        mute_saved = false,
         warned = {},
         closed = false,
     }, Controller)
@@ -260,6 +306,72 @@ function Controller:_log_once(key, message)
         self.warned[key] = true
         self:_log(message)
     end
+end
+
+function Controller:_clear_progress()
+    self.progress_reply = nil
+    self.progress_ratio = 0
+    self.progress_total_chars = nil
+    self.progress_active = false
+    self.progress_version = (self.progress_version or 0) + 1
+end
+
+function Controller:_publish_progress(reply, ratio, total_chars, active)
+    if type(reply) ~= "string" or reply == "" then
+        return
+    end
+    ratio = tonumber(ratio) or 0
+    if ratio ~= ratio then
+        ratio = 0
+    end
+    self.progress_version = (self.progress_version or 0) + 1
+    self.progress_reply = reply
+    self.progress_ratio = clamp(ratio, 0, 1)
+    if type(total_chars) == "number" and total_chars > 0 then
+        self.progress_total_chars = total_chars
+    else
+        self.progress_total_chars = nil
+    end
+    self.progress_active = active == true
+end
+
+-- Return the spoken-character ratio for the active audio segment. Segments are
+-- sequential, so the completed character count plus the player's position in
+-- the current segment gives a monotonic position across the whole reply.
+function Controller:_playback_progress(playback)
+    local position = tonumber(playback.position_ms) or 0
+    local duration = tonumber(playback.duration_ms) or 0
+    local within = duration > 0 and clamp(position / duration, 0, 1) or 0
+    local total = self.total_spoken_chars
+    if type(total) == "number" and total > 0 then
+        local segment_chars = playback.spoken_chars
+        local done
+        if type(segment_chars) == "number" and segment_chars > 0 then
+            done = (playback.char_start or 0) + segment_chars * within
+        else
+            local count = self.segment_count or 1
+            local segment = playback.segment or 0
+            done = (segment + within) / count * total
+        end
+        return clamp(done / total, 0, 1), total
+    end
+    local count = self.segment_count or 1
+    local segment = playback.segment or 0
+    return clamp((segment + within) / count, 0, 1), nil
+end
+
+-- Return a snapshot of the current spoken-character progress for page sync.
+function Controller:progress()
+    if type(self.progress_reply) ~= "string" or self.progress_reply == "" then
+        return nil
+    end
+    return {
+        reply = self.progress_reply,
+        ratio = clamp(self.progress_ratio or 0, 0, 1),
+        total_chars = self.progress_total_chars,
+        active = self.progress_active == true,
+        version = self.progress_version or 0,
+    }
 end
 
 function Controller:_read_spoken()
@@ -337,6 +449,14 @@ function Controller:_ensure_modules()
 end
 
 function Controller:_cleanup_audio_dir(keep)
+    local keep_set = {}
+    if type(keep) == "string" then
+        keep_set[keep] = true
+    elseif type(keep) == "table" then
+        for path in pairs(keep) do
+            keep_set[path] = true
+        end
+    end
     local items = storage.listdir(self.dir)
     if not items then
         return
@@ -344,7 +464,7 @@ function Controller:_cleanup_audio_dir(keep)
     for _, entry in ipairs(items) do
         if entry.type == "file" and is_tts_artifact(entry.name) then
             local path = storage.join_path(self.dir, entry.name)
-            if path ~= keep then
+            if not keep_set[path] then
                 os.remove(path)
             end
         end
@@ -376,13 +496,26 @@ function Controller:_stop_worker()
     end
 end
 
+-- Close the one player owned by the current reply. The queue is cleared by the
+-- callers; a normal segment transition keeps the player alive and reuses it.
 function Controller:_close_player()
-    local playback = self.playback
+    local player = self.player
+    self.player = nil
     self.playback = nil
-    if playback then
-        pcall(playback.player.stop, playback.player)
-        pcall(playback.player.close, playback.player)
+    if player then
+        pcall(player.stop, player)
+        pcall(player.close, player)
     end
+end
+
+function Controller:_clear_queue()
+    for _, item in ipairs(self.queue or {}) do
+        if item.path then
+            os.remove(item.path)
+        end
+    end
+    self.queue = {}
+    self.next_play = 0
 end
 
 -- Delete the active audio, forget the reply and clear stale artifacts.
@@ -390,21 +523,37 @@ function Controller:_abort(path, message)
     if message then
         self:_log(message)
     end
+    self:_close_player()
+    self:_stop_worker()
     if path then
         os.remove(path)
     end
     self.reply_name = nil
-    self:_restore_volume()
+    self.settings = nil
+    self:_clear_queue()
+    self.segmented = false
+    self.segment_count = nil
+    self.next_fetch = nil
+    self.input_text = nil
+    self.input_label = nil
+    self.retry_segment = nil
+    self.retry_at = nil
+    self.retry_attempts = 0
+    self.pending_failure = nil
+    self.total_spoken_chars = nil
+    self.spoken_done = 0
+    self:_clear_progress()
+    self:_mute_idle_output()
+    self:_schedule_pa_disable()
     self:_cleanup_audio_dir(nil)
 end
 
 -- Stop any synthesis or playback, drop cached audio and forget the active
 -- target. The spoken marker is deliberately kept.
 function Controller:_cancel_active()
-    local active = self.playback or self.worker
-    self:_close_player()
-    self:_stop_worker()
-    self:_abort(active and active.output or nil, nil)
+    local active_output = (self.playback and self.playback.output)
+        or (self.worker and self.worker.output)
+    self:_abort(active_output, nil)
 end
 
 function Controller:_cancel_if_active()
@@ -418,9 +567,10 @@ function Controller:cancel()
 end
 
 -- Enable the external speaker amplifier before playback. Claiming the pin
--- through the Lua gpio module keeps the lease for the page lifetime, so the
--- output stays driven until close() or the page Lua state is torn down.
+-- through the Lua gpio module keeps the lease for the page lifetime; the
+-- output level is driven low again after playback ends or when close() runs.
 function Controller:_enable_pa()
+    self.pa_off_from = nil
     if self.pa_enabled then
         return true
     end
@@ -451,6 +601,7 @@ function Controller:_enable_pa()
 end
 
 function Controller:_disable_pa()
+    self.pa_off_from = nil
     if not self.pa_enabled then
         return
     end
@@ -460,33 +611,70 @@ function Controller:_disable_pa()
     end
 end
 
-function Controller:_apply_volume(volume)
+-- Release the speaker amplifier after playback so the idle codec output is
+-- not amplified into audible hiss. A new playback cancels the pending off.
+function Controller:_schedule_pa_disable()
+    if self.pa_enabled then
+        self.pa_off_from = time.millis()
+    end
+end
+
+function Controller:_poll_pa()
+    if self.pa_off_from and time.elapsed_ms(self.pa_off_from) >= M.PA_OFF_DELAY_MS then
+        self:_disable_pa()
+    end
+end
+
+function Controller:_set_output_mute(muted)
     local audio = self.audio_module
-    if not audio or type(audio.output_volume) ~= "function" then
+    if not audio or type(audio.output_mute) ~= "function" then
+        return false
+    end
+    local ok, applied, err = pcall(audio.output_mute, muted)
+    if not ok or not applied then
+        self:_log_once("mute", "tts mute error: " .. error_text(ok and err or applied))
+        return false
+    end
+    return true
+end
+
+function Controller:_save_output_mute()
+    if self.mute_saved then
         return
     end
-    if not self.volume_saved then
-        local ok, current = pcall(audio.output_volume)
-        if ok and type(current) == "number" then
-            self.saved_volume = current
-        end
-        self.volume_saved = true
+    self.mute_saved = true
+    local audio = self.audio_module
+    if not audio or type(audio.output_mute) ~= "function" then
+        return
     end
-    local ok, applied, err = pcall(audio.output_volume, volume)
-    if not ok or not applied then
-        self:_log_once("volume", "tts volume error: " .. error_text(ok and err or applied))
+    local ok, current = pcall(audio.output_mute)
+    if ok and type(current) == "boolean" then
+        self.saved_muted = current
     end
 end
 
-function Controller:_restore_volume()
-    if self.volume_saved and self.saved_volume ~= nil and self.audio_module then
-        pcall(self.audio_module.output_volume, self.saved_volume)
-    end
-    self.volume_saved = false
-    self.saved_volume = nil
+-- Unmute the codec output just before playback; the previous state is restored
+-- when the page closes, while the idle page keeps the output muted.
+function Controller:_unmute_output()
+    self:_save_output_mute()
+    self:_set_output_mute(false)
 end
 
-function Controller:_start_worker(settings, text, label)
+function Controller:_mute_idle_output()
+    if self.mute_saved then
+        self:_set_output_mute(true)
+    end
+end
+
+function Controller:_restore_output_mute()
+    if self.mute_saved and type(self.saved_muted) == "boolean" then
+        self:_set_output_mute(self.saved_muted)
+    end
+    self.mute_saved = false
+    self.saved_muted = nil
+end
+
+function Controller:_start_worker(settings, text, label, segment)
     local made, mkdir_err = storage.mkdir(self.dir)
     if not made then
         self:_abort(nil, "tts failed: cannot create audio directory: " .. error_text(mkdir_err))
@@ -497,10 +685,20 @@ function Controller:_start_worker(settings, text, label)
         self:_abort(nil, "tts failed: cannot allocate audio file name")
         return false
     end
-    self:_cleanup_audio_dir(output)
+    local keep = { [output] = true }
+    if self.playback and self.playback.output then
+        keep[self.playback.output] = true
+    end
+    for _, item in ipairs(self.queue or {}) do
+        if item.path then
+            keep[item.path] = true
+        end
+    end
+    self:_cleanup_audio_dir(keep)
 
     local worker_args = {
         url = settings.url,
+        engine = settings.engine,
         model = settings.model,
         voice = settings.voice,
         api_key = settings.api_key,
@@ -513,6 +711,9 @@ function Controller:_start_worker(settings, text, label)
         timeout_ms = settings.timeout_ms,
         max_bytes = M.MAX_AUDIO_BYTES,
     }
+    if segment ~= nil then
+        worker_args.segment = segment
+    end
     local started, start_err = self.thread_module.start(self.worker_path, worker_args, {
         timeout_ms = settings.timeout_ms + 3000,
     })
@@ -524,34 +725,153 @@ function Controller:_start_worker(settings, text, label)
         job_id = started.job_id,
         reply = self.reply_name,
         output = output,
+        segment = segment,
     }
-    self:_log(string.format("tts synth start voice=%s format=%s speed=%.2f input_bytes=%d",
-        settings.voice, settings.format, settings.speed, #text))
+    if segment ~= nil then
+        self.next_fetch = segment + 1
+    else
+        self.next_fetch = nil
+    end
+    self:_log(string.format("tts synth start engine=%s voice=%s format=%s speed=%.2f input_bytes=%d%s",
+        settings.engine ~= "" and settings.engine or "server",
+        settings.voice ~= "" and settings.voice or "default",
+        settings.format, settings.speed, #text,
+        segment ~= nil and string.format(" segment=%d", segment) or ""))
     return true
 end
 
-function Controller:_start_playback(path, name)
-    local settings = self.settings
-    self:_enable_pa()
-    self:_apply_volume(settings.volume)
+function Controller:_ensure_player()
+    if self.player then
+        return true
+    end
     local ok_create, player, create_err = pcall(self.audio_module.player, {gain = 1})
     if not ok_create or player == nil then
-        self:_abort(path, "tts player failed: " .. error_text(ok_create and create_err or player))
-        return
+        self:_abort(nil, "tts player failed: " .. error_text(ok_create and create_err or player))
+        return false
     end
+    self.player = player
+    return true
+end
+
+function Controller:_start_playback(item)
+    local name = self.reply_name
+    local path = item and item.path
+    local segment = item and item.segment or 0
+    local settings = self.settings
+    if not name or not settings or type(path) ~= "string" then
+        self:_abort(path, "tts play failed: inactive reply")
+        return false
+    end
+    local reused = self.player ~= nil
+    self:_enable_pa()
+    self:_unmute_output()
+    if not self:_ensure_player() then
+        return false
+    end
+    local player = self.player
     local ok_play, played, play_err = pcall(player.play, player, path)
     if not ok_play or not played then
-        pcall(player.close, player)
-        self:_abort(path, "tts play failed: " .. error_text(ok_play and play_err or played))
-        return
+        self:_abort(nil, "tts play failed: " .. error_text(ok_play and play_err or played))
+        return false
     end
     self.playback = {
-        player = player,
         reply = name,
         output = path,
         started_at = time.millis(),
+        segment = segment,
+        spoken_chars = item and item.spoken_chars or nil,
+        char_start = self.spoken_done or 0,
+        position_ms = 0,
+        duration_ms = nil,
     }
-    self:_log("tts play " .. name)
+    self.next_play = segment + 1
+    local ratio, total_chars = self:_playback_progress(self.playback)
+    self:_publish_progress(name, ratio, total_chars, true)
+    if segment ~= nil and self.segmented then
+        self:_log(string.format("tts play %s seg=%d/%d player=%s queue=%d",
+            name, segment + 1, self.segment_count or 1,
+            reused and "reuse" or "new", #(self.queue or {})))
+    else
+        self:_log("tts play " .. name)
+    end
+    return true
+end
+
+function Controller:_handle_worker_failure(worker, reason, retryable)
+    if worker.output then
+        os.remove(worker.output)
+    end
+    if worker.reply ~= self.reply_name then
+        return
+    end
+    local segment = worker.segment or 0
+    if retryable and self.segmented and (self.retry_attempts or 0) < M.SEGMENT_RETRY_LIMIT then
+        local attempt = (self.retry_attempts or 0) + 1
+        self.retry_attempts = attempt
+        self.retry_segment = segment
+        self.retry_at = time.millis()
+        self.next_fetch = segment
+        self:_log(string.format("tts synth retry %d/%d seg=%d: %s",
+            attempt, M.SEGMENT_RETRY_LIMIT, segment, tostring(reason)))
+        return
+    end
+    local detail = "tts synth failed: " .. tostring(reason)
+    if self.playback then
+        self.pending_failure = detail
+        self.retry_segment = nil
+        self.retry_at = nil
+        self:_log(detail)
+    else
+        self:_abort(nil, detail)
+    end
+end
+
+function Controller:_prefetch_next()
+    if not self.reply_name or not self.segmented or self.pending_failure then
+        return
+    end
+    if self.worker or self.retry_segment or self.retry_at then
+        return
+    end
+    if not self.segment_count or not self.settings or type(self.input_text) ~= "string" then
+        return
+    end
+    local segment = self.next_fetch
+    if type(segment) ~= "number" or segment >= self.segment_count then
+        return
+    end
+    -- Keep at most one ready segment queued behind the active playback.
+    if self.queue and #self.queue >= 1 then
+        return
+    end
+    self:_start_worker(self.settings, self.input_text, self.input_label, segment)
+end
+
+-- Hand queued segments to the existing player in strict order. Returns true
+-- when a segment was dequeued and playback started.
+function Controller:_play_next_queued()
+    if not self.reply_name or self.playback then
+        return false
+    end
+    local item = self.queue and table.remove(self.queue, 1) or nil
+    if not item then
+        return false
+    end
+    local expected = self.next_play or 0
+    if item.segment ~= expected then
+        self:_abort(nil, string.format(
+            "tts queue failed: expected seg=%d got seg=%d", expected, item.segment or -1))
+        return false
+    end
+    if not storage.exists(item.path) then
+        self:_abort(nil, "tts synth failed: queued audio is missing")
+        return false
+    end
+    if not self:_start_playback(item) then
+        return false
+    end
+    self:_prefetch_next()
+    return true
 end
 
 function Controller:_handle_worker_terminal(worker, snapshot)
@@ -560,37 +880,186 @@ function Controller:_handle_worker_terminal(worker, snapshot)
     local status = snapshot and snapshot.status or "failed"
 
     if status ~= "done" then
-        self:_abort(output, "tts synth " .. tostring(status) .. ": "
-            .. error_text(snapshot and snapshot.error))
+        local reason = error_text(snapshot and snapshot.error or "worker failed")
+        self:_handle_worker_failure(worker,
+            "tts synth " .. tostring(status) .. ": " .. reason, false)
         return
     end
 
     local value = snapshot.value
     if type(value) ~= "table" or value.ok ~= true then
-        local reason = type(value) == "table" and (value.error or value.code) or "invalid worker result"
-        self:_abort(output, "tts synth failed: " .. tostring(reason))
+        local reason = "invalid worker result"
+        local retryable = false
+        if type(value) == "table" then
+            reason = value.message or value.error or value.code or reason
+            retryable = value.retryable == true
+        end
+        self:_handle_worker_failure(worker, reason, retryable)
         return
     end
 
     local path = value.path or output
     if path ~= output or type(path) ~= "string" or not storage.exists(path) then
-        self:_abort(output, "tts synth failed: audio file is missing")
+        self:_handle_worker_failure(worker, "audio file is missing", true)
+        return
+    end
+    if worker.reply ~= self.reply_name then
+        os.remove(path)
         return
     end
 
-    self:_start_playback(path, name)
+    self.retry_attempts = 0
+    local segment = worker.segment or 0
+    if self.segmented then
+        local returned = tonumber(value.segment_index)
+        if returned and returned ~= segment then
+            self:_handle_worker_failure(worker, string.format(
+                "unexpected segment index %d (requested %d)", returned, segment), false)
+            return
+        end
+    end
+    local count = tonumber(value.segment_count)
+    if count and count >= 1 then
+        if self.segment_count and self.segment_count ~= count then
+            self:_handle_worker_failure(worker, string.format(
+                "segment count changed from %d to %d", self.segment_count, count), false)
+            return
+        end
+        self.segment_count = count
+    elseif not self.segment_count then
+        -- An older service ignores segment and returns the entire audio.
+        self.segment_count = 1
+    end
+    if self.segmented and segment >= (self.segment_count or 1) then
+        self:_handle_worker_failure(worker, string.format(
+            "segment index %d out of range (%d)", segment, self.segment_count), false)
+        return
+    end
+    local expected = self.next_play or 0
+    if segment ~= expected then
+        self:_handle_worker_failure(worker, string.format(
+            "unexpected segment %d (expected %d)", segment, expected), false)
+        return
+    end
+
+    local spoken_chars = tonumber(value.spoken_chars)
+    if not spoken_chars or spoken_chars < 0 or spoken_chars ~= math.floor(spoken_chars) then
+        spoken_chars = nil
+    end
+    local total_chars = tonumber(value.total_chars)
+    if not total_chars or total_chars <= 0 or total_chars ~= math.floor(total_chars) then
+        total_chars = nil
+    end
+    if total_chars then
+        self.total_spoken_chars = total_chars
+    elseif not self.total_spoken_chars and spoken_chars and spoken_chars > 0
+            and (not self.segmented or (self.segment_count or 1) <= 1) then
+        self.total_spoken_chars = spoken_chars
+    end
+
+    self.queue[#self.queue + 1] = {
+        path = path,
+        segment = segment,
+        spoken_chars = spoken_chars,
+    }
+    if self.segmented then
+        self:_log(string.format("tts queued %s seg=%d/%d queue=%d",
+            name, segment + 1, self.segment_count or 1, #self.queue))
+    end
+    if not self.playback then
+        self:_play_next_queued()
+    else
+        self:_prefetch_next()
+    end
 end
 
-function Controller:_finish_playback(success, message)
+function Controller:_finish_segment_playback(success, message)
     local playback = self.playback
     local name = playback and playback.reply or nil
-    self:_close_player()
-    local detail = nil
-    if not success then
-        detail = "tts play failed: " .. tostring(message)
+    local output = playback and playback.output or nil
+    local segment = playback and playback.segment or 0
+    -- Keep the player open between segments; only _abort/_close_player closes it.
+    self.playback = nil
+    if output then
+        os.remove(output)
     end
-    self:_abort(playback and playback.output or nil, detail)
-    return name
+    if not success then
+        self:_abort(nil, "tts play failed: " .. tostring(message))
+        return
+    end
+    if self.pending_failure then
+        local detail = self.pending_failure
+        self:_abort(nil, detail)
+        return
+    end
+    local count = self.segment_count or 1
+    local total_chars = self.total_spoken_chars
+    if type(total_chars) == "number" and total_chars > 0 then
+        local segment_chars = playback and playback.spoken_chars or nil
+        if type(segment_chars) == "number" and segment_chars > 0 then
+            self.spoken_done = clamp(
+                (playback and playback.char_start or 0) + segment_chars,
+                0,
+                total_chars)
+        else
+            self.spoken_done = clamp(((segment + 1) / count) * total_chars, 0, total_chars)
+        end
+    end
+    if not self.segmented then
+        self:_abort(nil, nil)
+        if name then
+            self:_publish_progress(name, 1, total_chars, false)
+            self:_mark_spoken(name)
+        end
+        return
+    end
+    self:_log(string.format("tts segment done %s seg=%d/%d", name or "?", segment + 1, count))
+    if segment + 1 >= count then
+        self:_abort(nil, nil)
+        if name then
+            self:_publish_progress(name, 1, total_chars, false)
+            self:_mark_spoken(name)
+        end
+        return
+    end
+    if name then
+        local completed_ratio
+        if type(total_chars) == "number" and total_chars > 0 then
+            completed_ratio = clamp((self.spoken_done or 0) / total_chars, 0, 1)
+        else
+            completed_ratio = clamp((segment + 1) / count, 0, 1)
+        end
+        self:_publish_progress(name, completed_ratio, total_chars, true)
+    end
+    if self:_play_next_queued() then
+        return
+    end
+    if not self.reply_name then
+        return
+    end
+    self:_prefetch_next()
+    if self.reply_name and not self.playback and not self.worker
+            and not self.retry_segment and not self.retry_at then
+        self:_log(string.format("tts waiting %s seg=%d/%d player=ready",
+            self.reply_name, (self.next_play or 0) + 1, count))
+    end
+end
+
+function Controller:_poll_retry()
+    if not self.reply_name or not self.retry_segment or not self.retry_at then
+        return
+    end
+    if time.elapsed_ms(self.retry_at) < M.SEGMENT_RETRY_DELAY_MS then
+        return
+    end
+    local segment = self.retry_segment
+    self.retry_segment = nil
+    self.retry_at = nil
+    if not self.settings or type(self.input_text) ~= "string" then
+        self:_abort(nil, "tts synth retry failed: inactive reply")
+        return
+    end
+    self:_start_worker(self.settings, self.input_text, self.input_label, segment)
 end
 
 function Controller:_poll_worker()
@@ -620,17 +1089,29 @@ function Controller:_poll_player()
     if not playback then
         return
     end
-    local ok, status, status_err = pcall(playback.player.status, playback.player)
-    if not ok or type(status) ~= "table" then
-        self:_finish_playback(false, "status unavailable: " .. error_text(ok and status_err or status))
+    local player = self.player
+    if not player then
+        self:_finish_segment_playback(false, "player handle is missing")
         return
+    end
+    local ok, status, status_err = pcall(player.status, player)
+    if not ok or type(status) ~= "table" then
+        self:_finish_segment_playback(false,
+            "status unavailable: " .. error_text(ok and status_err or status))
+        return
+    end
+    local position = tonumber(status.position_ms)
+    if position and position >= 0 and position == position then
+        playback.position_ms = position
+    end
+    local duration = tonumber(status.duration_ms)
+    if duration and duration > 0 and duration == duration then
+        playback.duration_ms = duration
     end
     local state = status.state
     if state == "finished" then
-        local name = self:_finish_playback(true, nil)
-        if name then
-            self:_mark_spoken(name)
-        end
+        self:_finish_segment_playback(true, nil)
+        return
     elseif state == "error" then
         local detail = tostring(status.last_error or "decode error")
         if status.error_code then
@@ -639,18 +1120,25 @@ function Controller:_poll_player()
         if status.http_status then
             detail = detail .. " HTTP " .. tostring(status.http_status)
         end
-        self:_finish_playback(false, detail)
+        self:_finish_segment_playback(false, detail)
+        return
     elseif state == "idle" or state == "stopped" then
         if time.elapsed_ms(playback.started_at) > 1500 then
-            self:_finish_playback(false, "player stopped")
+            self:_finish_segment_playback(false, "player stopped")
+            return
         end
+    end
+    if self.playback == playback then
+        local ratio, total_chars = self:_playback_progress(playback)
+        self:_publish_progress(playback.reply, ratio, total_chars, true)
     end
 end
 
 -- Queue or replace speech for one stored reply. `name` is the reply file name;
 -- `text` is the raw reply body and `label` is an optional raw source label.
--- The LAN service owns text cleanup, label composition, truncation and audio
--- synthesis; this controller only requests, receives and plays the audio.
+-- The LAN service owns text cleanup, label composition, truncation, segment
+-- splitting and audio synthesis; this controller only requests, receives and
+-- plays the audio segments in order.
 function Controller:play_reply(name, text, label, settings)
     if self.closed or type(name) ~= "string" or name == "" then
         return
@@ -675,7 +1163,19 @@ function Controller:play_reply(name, text, label, settings)
     self:_cancel_active()
     self.reply_name = name
     self.settings = settings
-    self:_start_worker(settings, text, type(label) == "string" and label or nil)
+    local label_text = type(label) == "string" and label or nil
+    self.input_text = text
+    self.input_label = label_text
+    self.queue = {}
+    self.next_play = 0
+    self.segmented = settings.segment ~= false and settings.engine ~= "kokoro"
+    self.segment_count = nil
+    self.next_fetch = 0
+    self.retry_segment = nil
+    self.retry_at = nil
+    self.retry_attempts = 0
+    self.pending_failure = nil
+    self:_start_worker(settings, text, label_text, self.segmented and 0 or nil)
 end
 
 function Controller:poll()
@@ -686,11 +1186,14 @@ function Controller:poll()
         return
     end
     self.poll_at = time.millis()
+    self:_poll_retry()
     self:_poll_worker()
     self:_poll_player()
+    self:_poll_pa()
 end
 
--- Stop synthesis/playback, remove cached audio and restore the global volume.
+-- Stop synthesis/playback and remove cached audio. Device volume is owned by
+-- the firmware/device side and is never read or changed here.
 function Controller:close()
     if self.closed then
         return
@@ -698,7 +1201,7 @@ function Controller:close()
     self.closed = true
     self:_cancel_active()
     self:_disable_pa()
-    self:_restore_volume()
+    self:_restore_output_mute()
     self:_cleanup_audio_dir(nil)
 end
 

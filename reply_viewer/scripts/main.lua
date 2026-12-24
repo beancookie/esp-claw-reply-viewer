@@ -4,7 +4,7 @@
 -- pairs it with the latest incoming question for the same chat, and starts
 -- this App when no other foreground App is using the screen. While it runs,
 -- the page polls for a newer reply and exits on the `stop` marker that
--- deploy.py writes before an update.
+-- http_deploy.py writes before an update.
 --
 -- The header shows the question, a scheduled task's source label, or the
 -- default title. Tapping the header opens the full question in the content
@@ -47,19 +47,18 @@ local FOOTER_TEXT_OPTICAL_SHIFT_RATIO = 0.14
 local EMPTY_FONT_MIN, EMPTY_FONT_MAX = 12, 36
 local POLL_MS = 400
 local WAIT_MS = 120
-local PAGE_MS_DEFAULT = 10000
-local PAGE_MS_MIN, PAGE_MS_MAX = 1000, 600000
 local EDGE_PAD = 4
 local TEXT_PAD_RATIO = 0.33
 local TEXT_PAD_MIN, TEXT_PAD_MAX = 6, 16
 local CONFIG_FILE = "config.json"
 local CONFIG_FONT_KEY = "font_size"
-local CONFIG_PAGE_MS_KEY = "page_interval_ms"
 local CONFIG_BATTERY_SHOW_KEY = "battery_show"
 local CONFIG_BATTERY_MS_KEY = "battery_interval_ms"
 local BATTERY_MS_DEFAULT = 5000
 local BATTERY_MS_MIN, BATTERY_MS_MAX = 1000, 600000
 local BATTERY_LOW_PERCENT = 20
+local BATTERY_CHARGE_ON_MA = 5
+local BATTERY_CHARGE_OFF_MA = 2
 
 local MIN_SIZE = 160
 
@@ -148,6 +147,14 @@ local function each_utf8_char(text, callback)
         callback(text:sub(index, index + size - 1))
         index = index + size
     end
+end
+
+local function utf8_char_count(text)
+    local count = 0
+    each_utf8_char(text, function()
+        count = count + 1
+    end)
+    return count
 end
 
 -- Wrap normalized text into visual lines using per-row pixel widths. Row
@@ -446,28 +453,6 @@ local function run()
         return clamp(round(number), low, high)
     end
 
-    local function sanitize_page_interval(value)
-        return sanitize_interval(value, PAGE_MS_MIN, PAGE_MS_MAX)
-    end
-
-    local function resolve_page_interval()
-        local config = load_config()
-        if type(config) == "table" and config[CONFIG_PAGE_MS_KEY] ~= nil then
-            local interval = sanitize_page_interval(config[CONFIG_PAGE_MS_KEY])
-            if interval then
-                return interval
-            end
-            print("[reply_viewer] ignoring invalid " .. CONFIG_PAGE_MS_KEY .. " in " .. CONFIG_FILE)
-        end
-        if app_args[CONFIG_PAGE_MS_KEY] ~= nil then
-            local interval = sanitize_page_interval(app_args[CONFIG_PAGE_MS_KEY])
-            if interval then
-                return interval
-            end
-        end
-        return PAGE_MS_DEFAULT
-    end
-
     local function sanitize_battery_interval(value)
         return sanitize_interval(value, BATTERY_MS_MIN, BATTERY_MS_MAX)
     end
@@ -617,19 +602,21 @@ local function run()
     end
 
     local layout = make_layout(resolve_font_size())
-    local page_interval_ms = resolve_page_interval()
     local battery_show, battery_interval_ms = resolve_battery_settings()
 
     local text, current_name, lines, pages, page, dirty = "", nil, {}, 1, 1, true
+    local page_char_ranges, reply_chars = {}, 0
     local question = ""
     local label = ""
     local question_lines, question_pages, question_page = {}, 1, 1
     local question_open = false
     local header_text = title
-    local auto_page_at = time.millis()
+    local tts_follow = true
+    local tts_max_chars = (tts and tonumber(tts.CONFIG_DEFAULT_MAX_CHARS)) or 300
     local battery_poll_at = 0
     local battery_reader = nil
     local battery_soc = nil
+    local battery_charging = false
     local battery_module_checked, battery_module = false, nil
     local battery_ready_logged = false
     local running, stopped = true, false
@@ -638,8 +625,22 @@ local function run()
         return question_open and question ~= ""
     end
 
-    local function reset_auto_page()
-        auto_page_at = time.millis()
+    local function build_page_ranges(wrapped_lines, page_count, per_page)
+        local ranges = {}
+        local total = 0
+        for p = 1, page_count do
+            local first = (p - 1) * per_page + 1
+            local last = math.min(#wrapped_lines, p * per_page)
+            local count = 0
+            for index = first, last do
+                count = count + utf8_char_count(wrapped_lines[index])
+            end
+            if count > 0 then
+                ranges[p] = {start = total, finish = total + count}
+                total = total + count
+            end
+        end
+        return ranges, total
     end
 
     local function update_header()
@@ -662,11 +663,15 @@ local function run()
         page = 1
         question_open = false
         question_page = 1
+        tts_follow = true
         if text == "" then
             lines = {}
+            page_char_ranges = {}
+            reply_chars = 0
         else
             lines = wrap_lines(text, ctx, layout.body_font, layout.row_widths, layout.lines_per_page)
             pages = math.max(1, math.ceil(#lines / layout.lines_per_page))
+            page_char_ranges, reply_chars = build_page_ranges(lines, pages, layout.lines_per_page)
         end
         if question == "" then
             question_lines = {}
@@ -677,7 +682,6 @@ local function run()
             question_pages = math.max(1, math.ceil(#question_lines / layout.lines_per_page))
         end
         update_header()
-        reset_auto_page()
         dirty = true
     end
 
@@ -705,8 +709,9 @@ local function run()
     local function battery_refresh()
         if not battery_show then
             battery_close()
-            if battery_soc ~= nil then
+            if battery_soc ~= nil or battery_charging then
                 battery_soc = nil
+                battery_charging = false
                 dirty = true
             end
             return
@@ -727,8 +732,9 @@ local function run()
         end)
         if not ok or type(soc) ~= "number" then
             battery_close()
-            if battery_soc ~= nil then
+            if battery_soc ~= nil or battery_charging then
                 battery_soc = nil
+                battery_charging = false
                 dirty = true
             end
             return
@@ -738,9 +744,38 @@ local function run()
             battery_soc = soc
             dirty = true
         end
+        local ok_current, current = pcall(function()
+            return battery_reader:read_current()
+        end)
+        local charging = false
+        local current_ma = nil
+        if ok_current and type(current) == "number" then
+            current_ma = current
+            if current >= BATTERY_CHARGE_ON_MA then
+                charging = true
+            elseif current <= BATTERY_CHARGE_OFF_MA then
+                charging = false
+            else
+                charging = battery_charging
+            end
+        end
+        if charging ~= battery_charging then
+            battery_charging = charging
+            dirty = true
+            if current_ma then
+                print(string.format("[reply_viewer] battery %s (%d mA)",
+                    charging and "charging" or "not charging", current_ma))
+            else
+                print("[reply_viewer] battery charge state unavailable")
+            end
+        end
         if not battery_ready_logged then
             battery_ready_logged = true
-            print(string.format("[reply_viewer] battery %d%%", soc))
+            if current_ma then
+                print(string.format("[reply_viewer] battery %d%% (%d mA)", soc, current_ma))
+            else
+                print(string.format("[reply_viewer] battery %d%%", soc))
+            end
         end
     end
 
@@ -767,20 +802,14 @@ local function run()
                 layout = make_layout(body_size)
                 print(string.format("[reply_viewer] font %dpx", body_size))
             end
-            local interval = resolve_page_interval()
-            if interval ~= page_interval_ms then
-                page_interval_ms = interval
-                print(string.format("[reply_viewer] page interval %dms", page_interval_ms))
-            end
             local show, battery_ms = resolve_battery_settings()
             if show ~= battery_show or battery_ms ~= battery_interval_ms then
                 battery_show, battery_interval_ms = show, battery_ms
                 battery_poll_at = time.millis() - battery_interval_ms
                 if not battery_show then
                     battery_close()
-                    if battery_soc ~= nil then
-                        battery_soc = nil
-                    end
+                    battery_soc = nil
+                    battery_charging = false
                 end
             end
         end
@@ -788,6 +817,10 @@ local function run()
         if tts_ctl and type(tts.resolve_settings) == "function" then
             local ok_settings, settings = pcall(tts.resolve_settings, load_config(), app_args)
             if ok_settings and type(settings) == "table" then
+                local max_chars = tonumber(settings.max_chars)
+                if max_chars and max_chars > 0 then
+                    tts_max_chars = max_chars
+                end
                 pcall(tts_ctl.play_reply, tts_ctl, name, value, label_value, settings)
             end
         end
@@ -800,30 +833,72 @@ local function run()
             if target >= 1 and target <= question_pages and target ~= question_page then
                 question_page = target
                 dirty = true
+                return true
             end
         else
             local target = page + delta
             if target >= 1 and target <= pages and target ~= page then
                 page = target
+                tts_follow = false
                 dirty = true
+                return true
             end
         end
+        return false
     end
 
-    local function auto_advance()
-        if showing_question() then
-            if question_pages <= 1 then
-                return false
+    local function page_for_char(index)
+        local fallback = 1
+        for p = 1, pages do
+            local range = page_char_ranges[p]
+            if range then
+                fallback = p
+                if index < range.finish then
+                    return p
+                end
             end
-            question_page = (question_page % question_pages) + 1
-        else
-            if pages <= 1 then
-                return false
-            end
-            page = (page % pages) + 1
         end
-        dirty = true
-        return true
+        return fallback
+    end
+
+    -- Follow the spoken character ratio within the displayed portion that the
+    -- service actually speaks. Manual paging pauses this until the next reply.
+    local function sync_tts_page()
+        if not tts_ctl or not tts_follow or text == "" or pages <= 1
+                or showing_question() or reply_chars <= 0 then
+            return false
+        end
+        if type(tts_ctl.progress) ~= "function" then
+            return false
+        end
+        local ok, progress = pcall(tts_ctl.progress, tts_ctl)
+        if not ok or type(progress) ~= "table" or progress.reply ~= current_name then
+            return false
+        end
+        local ratio = tonumber(progress.ratio)
+        if not ratio or ratio ~= ratio then
+            return false
+        end
+        local limit = math.min(reply_chars, tts_max_chars)
+        local total_chars = tonumber(progress.total_chars)
+        if total_chars and total_chars > 0 then
+            limit = math.min(limit, total_chars)
+        end
+        if limit <= 0 then
+            return false
+        end
+        local spoken = math.floor(clamp(ratio, 0, 1) * limit)
+        local char_index = 0
+        if spoken > 0 then
+            char_index = math.min(spoken - 1, reply_chars - 1)
+        end
+        local target = page_for_char(char_index)
+        if target ~= page then
+            page = target
+            dirty = true
+            return true
+        end
+        return false
     end
 
     local function draw()
@@ -939,10 +1014,26 @@ local function run()
                 ctx:strokeRect(x + 0.5, icon_y + 0.5, body_w - 1, icon_h - 1)
                 local nub_h = math.max(2, round(icon_h * 0.5))
                 ctx:fillRect(x + body_w, L.footer_center - math.floor(nub_h / 2), nub_w, nub_h)
-                local fill_max = body_w - 3
-                local fill_w = round(fill_max * battery_soc / 100)
-                if fill_w > 0 then
-                    ctx:fillRect(x + 1.5, icon_y + 2, fill_w, math.max(1, icon_h - 4))
+                if battery_charging then
+                    -- Leave the body unfilled so the charging bolt stays legible
+                    -- against the dark page background.
+                    local cx = x + body_w / 2
+                    local top = icon_y + 1
+                    local middle = icon_y + icon_h / 2
+                    local bottom = icon_y + icon_h - 1
+                    local dx = math.max(1.5, body_w * 0.16)
+                    ctx.strokeStyle = ACCENT
+                    ctx.lineWidth = icon_h >= 11 and 2 or 1
+                    ctx.lineCap = "round"
+                    ctx:line(cx + dx, top, cx - dx, middle - 0.5)
+                    ctx:line(cx - dx, middle - 0.5, cx + dx * 0.6, middle + 0.5)
+                    ctx:line(cx + dx * 0.6, middle + 0.5, cx - dx * 0.7, bottom)
+                else
+                    local fill_max = body_w - 3
+                    local fill_w = round(fill_max * battery_soc / 100)
+                    if fill_w > 0 then
+                        ctx:fillRect(x + 1.5, icon_y + 2, fill_w, math.max(1, icon_h - 4))
+                    end
                 end
                 x = x + icon_w + icon_gap
             end
@@ -983,14 +1074,12 @@ local function run()
             else
                 turn(1)
             end
-            reset_auto_page()
         elseif event.type == "swipe" then
             if event.direction == "left" then
                 turn(1)
             elseif event.direction == "right" then
                 turn(-1)
             end
-            reset_auto_page()
         end
     end
 
@@ -1023,13 +1112,9 @@ local function run()
             battery_refresh()
         end
 
-        if time.elapsed_ms(auto_page_at) >= page_interval_ms then
-            auto_page_at = now
-            auto_advance()
-        end
-
         if tts_ctl then
             pcall(tts_ctl.poll, tts_ctl)
+            sync_tts_page()
         end
 
         if dirty then

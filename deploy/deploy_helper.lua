@@ -1,12 +1,12 @@
--- Deployment helper for reply_viewer, executed from the MCP session workspace.
+-- Deployment helper for reply_viewer, executed from a temporary scheduler rule
+-- written by http_deploy.py.
 --
--- It performs the device-side steps that deploy.py cannot do through the App
--- tools alone: stopping the router-started page before an update, storing one
--- test reply, reporting status, and installing or removing the router rule.
--- `deploy.py` uploads this file with lua.upload, runs one action with lua.start
--- and removes it again.
+-- It performs the device-side steps that the HTTP control plane cannot do
+-- directly: stopping the router-started page before an update, storing one
+-- test reply, reporting status, starting the page, and installing or removing
+-- the router rules.
 --
--- Actions: stop, show, status, install_rule, remove_rule, remove_data.
+-- Actions: stop, start, show, status, install_rule, remove_rule, remove_data.
 
 local app = require("app")
 local router = require("router")
@@ -19,6 +19,7 @@ local RULE_ID = "reply_viewer_relay"
 local ANCHOR_RULE_ID = "agent_out_message"
 local QUESTION_RULE_ID = "reply_viewer_question"
 local QUESTION_ANCHOR_RULE_ID = "im_any_message_agent"
+local STARTUP_RULE_ID = "reply_viewer_startup"
 
 local DATA_ROOT = storage.get_root_dir()
 local APP_ROOT = storage.join_path(DATA_ROOT, "apps", APP_ID)
@@ -27,6 +28,7 @@ local REPLY_DIR = storage.join_path(DATA_DIR, "replies")
 local STOP_PATH = storage.join_path(DATA_DIR, "stop")
 local RELAY_PATH = storage.join_path(APP_ROOT, "scripts", "relay.lua")
 local QUESTION_PATH = storage.join_path(APP_ROOT, "scripts", "question.lua")
+local AUTOSTART_PATH = storage.join_path(APP_ROOT, "scripts", "autostart.lua")
 local REPLY_PATTERN = "^reply_%x+%.txt$"
 local PART_SUFFIX = ".part"
 local RULE_TIMEOUT_MS = 3000
@@ -179,6 +181,57 @@ local function action_stop()
     }
 end
 
+local function action_start()
+    local entry = app_entry()
+    if entry and entry.running then
+        return {status = "running", app_id = APP_ID}
+    end
+    if not entry then
+        return nil, {code = "not_found", message = "install the App before starting it"}
+    end
+    local scripts = {
+        "main.lua",
+        "reply_store.lua",
+        "relay.lua",
+        "question.lua",
+        "notify.lua",
+        "battery.lua",
+        "tts.lua",
+        "tts_worker.lua",
+        "autostart.lua",
+    }
+    for _, name in ipairs(scripts) do
+        local path = storage.join_path(APP_ROOT, "scripts", name)
+        if not storage.exists(path) then
+            return nil, {code = "not_found", message = "missing App script: " .. path}
+        end
+        local checked, check_err = runtime.check({path = path})
+        if not checked then
+            return nil, check_err
+        end
+    end
+    local started, err = app.start(APP_ID, {replace = true})
+    if not started then
+        return nil, err
+    end
+    local began = time.millis()
+    local running = false
+    while time.elapsed_ms(began) < 3000 do
+        local current = app_entry()
+        if current and current.running then
+            running = true
+            break
+        end
+        time.sleep_ms(100)
+    end
+    return {
+        status = running and "started" or "starting",
+        app_id = APP_ID,
+        running = running,
+        job_id = started.job_id,
+    }
+end
+
 local function action_show()
     local text = type(args.text) == "string" and args.text or nil
     if not text then
@@ -206,7 +259,9 @@ local function rule_state(rules, rule_id, anchor_id)
         if rule.id == anchor_id then anchor_index = index end
     end
     if rule_index then
-        if not anchor_index then
+        if not anchor_id then
+            state = "installed"
+        elseif not anchor_index then
             state = "unanchored"
         elseif rule_index < anchor_index then
             state = "installed"
@@ -238,6 +293,7 @@ local function action_status()
     local rules = router.list()
     local relay_state = rule_state(rules, RULE_ID, ANCHOR_RULE_ID)
     local question_rule_state = rule_state(rules, QUESTION_RULE_ID, QUESTION_ANCHOR_RULE_ID)
+    local startup_rule_state = rule_state(rules, STARTUP_RULE_ID)
 
     return {
         installed = entry ~= nil,
@@ -246,6 +302,7 @@ local function action_status()
         visible = entry and entry.visible or nil,
         rule = relay_state,
         question_rule = question_rule_state,
+        startup_rule = startup_rule_state,
         replies = #names,
         latest = latest,
         latest_bytes = latest_size,
@@ -254,6 +311,7 @@ local function action_status()
         stop_marker = storage.exists(STOP_PATH),
         relay_present = storage.exists(RELAY_PATH),
         question_script_present = storage.exists(QUESTION_PATH),
+        autostart_script_present = storage.exists(AUTOSTART_PATH),
     }
 end
 
@@ -297,6 +355,25 @@ local function build_question_rule()
                     source_channel = "{{event.source_channel}}",
                     chat_id = "{{event.chat_id}}",
                 },
+                timeout_ms = RULE_TIMEOUT_MS,
+            },
+        }},
+    }
+end
+
+local function build_startup_rule()
+    return {
+        id = STARTUP_RULE_ID,
+        description = "Open the reply page after the device boots.",
+        enabled = true,
+        consume_on_match = false,
+        match = {source = "app", event_type = "startup", event_key = "boot_completed"},
+        actions = {{
+            type = "run_script",
+            fail_open = true,
+            input = {
+                path = AUTOSTART_PATH,
+                args = {},
                 timeout_ms = RULE_TIMEOUT_MS,
             },
         }},
@@ -354,7 +431,7 @@ local function ensure_rule(rule, anchor_rule_id)
 end
 
 local function action_install_rule()
-    for _, path in ipairs({RELAY_PATH, QUESTION_PATH}) do
+    for _, path in ipairs({RELAY_PATH, QUESTION_PATH, AUTOSTART_PATH}) do
         if not storage.exists(path) then
             return nil, {code = "not_found", message = "install the App before its rule: " .. path}
         end
@@ -372,11 +449,16 @@ local function action_install_rule()
     if not question_result then
         return nil, question_err
     end
+    local startup_result, startup_err = ensure_rule(build_startup_rule())
+    if not startup_result then
+        return nil, startup_err
+    end
     return {
         status = "installed",
         rule_id = RULE_ID,
         relay = relay_result,
         question_rule = question_result,
+        startup_rule = startup_result,
     }
 end
 
@@ -388,7 +470,7 @@ local function action_remove_rule()
         for _, rule in ipairs(rules) do
             present[rule.id] = true
         end
-        for _, id in ipairs({RULE_ID, QUESTION_RULE_ID}) do
+        for _, id in ipairs({RULE_ID, QUESTION_RULE_ID, STARTUP_RULE_ID}) do
             if present[id] then
                 local ok, err = router.remove(id)
                 if not ok then
@@ -411,6 +493,7 @@ end
 
 local actions = {
     stop = action_stop,
+    start = action_start,
     show = action_show,
     status = action_status,
     install_rule = action_install_rule,

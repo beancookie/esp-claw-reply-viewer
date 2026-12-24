@@ -1,13 +1,16 @@
 FROM python:3.11-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
+    TTS_ENGINE=edge \
     KOKORO_MODEL_DIR=/data/kokoro \
-    KOKORO_DEFAULT_VOICE=zf_001
+    KOKORO_DEFAULT_VOICE=zf_001 \
+    EDGE_DEFAULT_VOICE=zh-CN-XiaoxiaoNeural
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         espeak-ng \
+        ffmpeg \
         libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
@@ -20,6 +23,7 @@ RUN pip install --no-cache-dir --timeout 300 --retries 10 \
         -r requirements.txt
 
 COPY server.py .
+COPY tts_service ./tts_service
 
 VOLUME ["/data/kokoro"]
 EXPOSE 5000

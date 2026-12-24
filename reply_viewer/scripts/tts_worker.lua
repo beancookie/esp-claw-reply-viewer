@@ -1,11 +1,12 @@
--- Child job: synthesize one reply into a WAV/MP3 file over HTTP.
+-- Child job: synthesize one reply segment into a WAV/MP3 file over HTTP.
 --
 -- `tts.lua` starts this script with `thread.start` so the blocking HTTP
--- request never stalls the page loop. The script posts the raw reply text and
--- optional source label; the LAN service strips Markdown/URLs, prepends the
--- label, truncates to `max_chars` and synthesizes the speech. The audio is
--- streamed into a unique file under the reply viewer data directory;
--- `http.request` fails without leaving the destination behind.
+-- request never stalls the page loop. The script posts the raw reply text,
+-- optional source label and optional zero-based segment index; the LAN service
+-- strips Markdown/URLs, prepends the label, truncates to `max_chars`, splits
+-- the spoken text and synthesizes the requested segment. The audio is streamed
+-- into a unique file under the reply viewer data directory; `http.request`
+-- fails without leaving the destination behind.
 
 local http = require("http")
 
@@ -19,7 +20,6 @@ local DEFAULT_TIMEOUT_MS = 90000
 local DEFAULT_MAX_BYTES = 4 * 1024 * 1024
 local DEFAULT_SPEED = 1.0
 local DEFAULT_MAX_CHARS = 300
-local DEFAULT_VOICE = "zf_001"
 local DEFAULT_MODEL = "tts-1"
 local MIN_TIMEOUT_MS, MAX_TIMEOUT_MS = 1000, 120000
 local MAX_IO_TIMEOUT_MS = 30000
@@ -27,8 +27,41 @@ local MIN_SPEED, MAX_SPEED = 0.5, 2.0
 local MIN_MAX_CHARS, MAX_MAX_CHARS = 20, 2000
 local MIN_MAX_BYTES, MAX_MAX_BYTES = 1024, 16 * 1024 * 1024
 
-local function fail(code, message)
-    return nil, { code = code, message = message }
+local function fail(code, message, extra)
+    local result = {
+        ok = false,
+        code = code,
+        message = message,
+        error = message,
+    }
+    if type(extra) == "table" then
+        for key, value in pairs(extra) do
+            result[key] = value
+        end
+    end
+    return result
+end
+
+local function header_integer(headers, wanted)
+    if type(headers) ~= "table" then
+        return nil
+    end
+    wanted = wanted:lower()
+    local found = nil
+    for _, header in ipairs(headers) do
+        local name, value = nil, nil
+        if type(header) == "table" then
+            name = header.name or header[1]
+            value = header.value or header[2]
+        end
+        if type(name) == "string" and name:lower() == wanted then
+            local number = tonumber(value)
+            if number and number >= 0 and number == math.floor(number) then
+                found = number
+            end
+        end
+    end
+    return found
 end
 
 local function trimmed_arg(value, max_bytes)
@@ -79,7 +112,8 @@ local function run(options)
         return fail("invalid_args", "output_path is required")
     end
     local format = options.format == "mp3" and "mp3" or "wav"
-    local voice = trimmed_arg(options.voice, MAX_NAME_BYTES) or DEFAULT_VOICE
+    local engine = trimmed_arg(options.engine, MAX_NAME_BYTES)
+    local voice = trimmed_arg(options.voice, MAX_NAME_BYTES)
     local model = trimmed_arg(options.model, MAX_NAME_BYTES) or DEFAULT_MODEL
     local api_key = options.api_key
     if type(api_key) ~= "string" or #api_key > MAX_TOKEN_BYTES or api_key:find("%c") then
@@ -93,6 +127,14 @@ local function run(options)
     local max_chars = bounded_number(options.max_chars, DEFAULT_MAX_CHARS,
         MIN_MAX_CHARS, MAX_MAX_CHARS, true)
     local speed = bounded_number(options.speed, DEFAULT_SPEED, MIN_SPEED, MAX_SPEED, false)
+    local segment = nil
+    if options.segment ~= nil then
+        if type(options.segment) ~= "number" or options.segment < 0
+                or options.segment ~= math.floor(options.segment) then
+            return fail("invalid_args", "segment must be a non-negative integer")
+        end
+        segment = options.segment
+    end
 
     local json_ok, json = pcall(require, "json")
     if not json_ok or type(json) ~= "table" or type(json.encode) ~= "function" then
@@ -101,11 +143,19 @@ local function run(options)
     local payload = {
         model = model,
         input = input,
-        voice = voice,
         response_format = format,
         speed = speed,
         max_chars = max_chars,
     }
+    if segment ~= nil then
+        payload.segment = segment
+    end
+    if engine then
+        payload.engine = engine
+    end
+    if voice then
+        payload.voice = voice
+    end
     if label then
         payload.label = label
     end
@@ -135,7 +185,10 @@ local function run(options)
     if not response then
         local code = type(err) == "table" and err.code or "request_failed"
         local message = type(err) == "table" and err.message or tostring(err)
-        return fail(tostring(code), tostring(message))
+        return fail(tostring(code), tostring(message), {
+            retryable = code ~= "host_denied" and code ~= "redirect_denied"
+                and code ~= "response_too_large" and code ~= "cancelled",
+        })
     end
 
     local status = tonumber(response.status) or 0
@@ -144,18 +197,26 @@ local function run(options)
     if status < 200 or status >= 300 or bytes <= 0 then
         os.remove(path)
         return fail("unexpected_response",
-            string.format("TTS returned HTTP %d (%d bytes)", status, bytes))
+            string.format("TTS returned HTTP %d (%d bytes)", status, bytes), {
+                http_status = status,
+                retryable = status >= 500,
+            })
     end
     return {
         ok = true,
         path = path,
         bytes = bytes,
         status = status,
+        segment = segment,
+        segment_index = header_integer(response.headers, "x-tts-segment-index"),
+        segment_count = header_integer(response.headers, "x-tts-segment-count"),
+        spoken_chars = header_integer(response.headers, "x-spoken-chars"),
+        total_chars = header_integer(response.headers, "x-tts-total-chars"),
     }
 end
 
-local ok, value, err = xpcall(run, debug.traceback, args)
+local ok, value = xpcall(run, debug.traceback, args)
 if not ok then
     error(value, 0)
 end
-return value, err
+return value

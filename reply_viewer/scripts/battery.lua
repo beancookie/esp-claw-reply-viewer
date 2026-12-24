@@ -1,13 +1,15 @@
 -- Battery reader for the BQ27220 fuel gauge on the board I2C bus.
 --
--- The gauge sits at address 0x55 on I2C port 0. Only state of charge is needed
--- for the page footer; failures are reported to the caller so the page can
--- hide the indicator without interrupting reply display.
+-- The gauge sits at address 0x55 on I2C port 0. State of charge drives the
+-- page footer percentage and current shows whether the battery is charging;
+-- failures are reported to the caller so the page can hide the indicator
+-- without interrupting reply display.
 
 local M = {}
 
 local I2C_PORT = 0
 local GAUGE_ADDR = 0x55
+local REG_CURRENT = 0x0C
 local REG_SOC = 0x2C
 local BYTES = 2
 
@@ -23,6 +25,15 @@ end
 
 function Reader:read_soc()
     return u16le(self._dev:read(BYTES, REG_SOC))
+end
+
+-- Positive current charges the battery, negative current discharges it.
+function Reader:read_current()
+    local value = u16le(self._dev:read(BYTES, REG_CURRENT))
+    if value >= 0x8000 then
+        value = value - 0x10000
+    end
+    return value
 end
 
 function Reader:close()
