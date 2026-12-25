@@ -433,10 +433,61 @@ function addCell(row, text, className = '') {
   return cell;
 }
 
+function addTextCell(row, text, maxWidthClass = 'max-w-[220px]') {
+  const value = typeof text === 'string' ? text : '';
+  const cell = document.createElement('td');
+  const wrap = document.createElement('div');
+  wrap.className = `${maxWidthClass} truncate text-[11px] ${value ? '' : 'text-base-content/30'}`;
+  wrap.textContent = value || '—';
+  wrap.title = value;
+  cell.appendChild(wrap);
+  row.appendChild(cell);
+  return wrap;
+}
+
+function addAudioCell(row, item) {
+  const cell = document.createElement('td');
+  if (!item.has_audio) {
+    const empty = document.createElement('span');
+    empty.className = 'text-[11px] text-base-content/30';
+    empty.textContent = '—';
+    cell.appendChild(empty);
+    row.appendChild(cell);
+    return cell;
+  }
+
+  const audioId = Number(item.id);
+  const format = String(item.format || 'bin')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '') || 'bin';
+  const src = `/api/requests/${audioId}/audio`;
+  const wrap = document.createElement('div');
+  wrap.className = 'flex min-w-[220px] items-center gap-1.5';
+
+  const audio = document.createElement('audio');
+  audio.controls = true;
+  audio.preload = 'none';
+  audio.className = 'w-44';
+  audio.src = src;
+  audio.title = `请求 #${audioId} 的 TTS 音频`;
+
+  const download = document.createElement('a');
+  download.href = src;
+  download.download = `tts-${audioId}.${format}`;
+  download.className = 'btn btn-ghost btn-xs';
+  download.textContent = '下载';
+  download.title = '下载 TTS 音频文件';
+
+  wrap.append(audio, download);
+  cell.appendChild(wrap);
+  row.appendChild(cell);
+  return cell;
+}
+
 function renderRequests(requests) {
   const body = $('requests-body');
   body.replaceChildren();
-  $('requests-summary').textContent = `共 ${requests.length} 条 · 最多保留最近 100 条元数据（不保存音频） · 刷新于 ${formatClock(Date.now())}`;
+  $('requests-summary').textContent = `共 ${requests.length} 条 · 最多保留最近 100 条记录（含文本原文与 TTS 音频文件） · 刷新于 ${formatClock(Date.now())}`;
 
   if (requests.length === 0) {
     const row = document.createElement('tr');
@@ -445,7 +496,7 @@ function renderRequests(requests) {
       '暂无合成请求记录',
       'py-8 text-center text-[12px] text-base-content/45',
     );
-    cell.colSpan = 11;
+    cell.colSpan = 13;
     body.appendChild(row);
     return;
   }
@@ -465,6 +516,18 @@ function renderRequests(requests) {
       (item.format || '-').toUpperCase(),
       'whitespace-nowrap font-mono text-[11px]',
     );
+    const inputCell = addTextCell(row, item.input_text);
+    if (item.input_label || item.spoken_text) {
+      const details = [];
+      if (item.input_label) details.push(`label: ${item.input_label}`);
+      if (item.spoken_text) details.push(`播报文本: ${item.spoken_text}`);
+      if (details.length) {
+        inputCell.title = item.input_text
+          ? `${item.input_text}\n\n${details.join('\n')}`
+          : details.join('\n');
+      }
+    }
+    addAudioCell(row, item);
     addCell(
       row,
       `${Number(item.speed || 0).toFixed(2)}x`,
@@ -490,7 +553,7 @@ function renderRequests(requests) {
     const errorCell = addCell(
       row,
       item.error ? item.error : '—',
-      `max-w-[200px] truncate text-[11px] ${item.error ? 'text-error' : 'text-base-content/30'}`,
+      `max-w-[180px] truncate text-[11px] ${item.error ? 'text-error' : 'text-base-content/30'}`,
     );
     errorCell.title = item.error || '';
     body.appendChild(row);

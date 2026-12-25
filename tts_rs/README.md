@@ -31,8 +31,10 @@ Docker, ffmpeg or temporary audio files are needed.
   left click opens the admin page, tray menu can open the data folder, restart
   or exit. `--restart` replaces a running instance; optional autostart uses
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (disabled by default).
-- **Local persistence**: settings and the latest 100 request summaries are
-  stored in `tts.db` (SQLite); rotating logs go to `logs/tts.log`.
+- **Local persistence**: settings and the latest 100 request records are
+  stored in `tts.db` (SQLite); each record keeps the raw input text, request
+  metadata and the synthesized audio file bytes. Rotating logs go to
+  `logs/tts.log`.
 
 ## Build
 
@@ -87,7 +89,7 @@ Options:
 
 Default data directory layout:
 
-- `tts.db` — SQLite settings and recent request summaries
+- `tts.db` — SQLite settings and recent request records (raw input and TTS audio)
 - `logs\tts.log` — rotating log (about 2 MiB per file)
 
 ## HTTP API
@@ -106,7 +108,8 @@ LAN.
 | `GET /api/status`, `GET/POST /api/settings` | LAN + loopback | Runtime status, settings read/write |
 | `GET /api/voices` | LAN + loopback | Edge voice catalog |
 | `POST /api/test` | LAN + loopback | Admin audio preview |
-| `GET /api/requests` | LAN + loopback | Recent request summaries |
+| `GET /api/requests` | LAN + loopback | Recent request records (raw input and TTS audio metadata) |
+| `GET /api/requests/{id}/audio` | LAN + loopback | Stored TTS audio file for a recent request |
 | `POST /api/cache/reset` | LAN + loopback | Clear the segment cache |
 | `GET/POST /api/autostart` | LAN + loopback | Read/update Windows autostart |
 | `POST /api/open-data` | LAN + loopback | Open the data folder |

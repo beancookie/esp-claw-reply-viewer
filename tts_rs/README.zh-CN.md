@@ -21,7 +21,8 @@
 - **Windows 桌面集成**：系统托盘图标、单实例运行、左键打开管理页；托盘菜单可打开数据目录、重启或退出。
   支持 `--restart` 重启替换旧实例；可选开机自启写入
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（默认关闭）。
-- **本地持久化**：设置与最近 100 条请求摘要保存在 `tts.db`（SQLite）；日志写入 `logs\tts.log` 并轮转。
+- **本地持久化**：设置与最近 100 条请求记录保存在 `tts.db`（SQLite），请求记录包含文本原文、请求元数据
+  以及 TTS 合成的音频文件内容；日志写入 `logs\tts.log` 并轮转。
 
 ## 构建
 
@@ -75,7 +76,7 @@ cargo test
 
 默认数据目录内容：
 
-- `tts.db`：SQLite 设置与最近请求摘要
+- `tts.db`：SQLite 设置与最近请求记录（含文本原文与 TTS 音频）
 - `logs\tts.log`：轮转日志（约 2 MiB/文件）
 
 ## HTTP 接口
@@ -92,7 +93,8 @@ Origin），其他跨站来源会返回 HTTP 403。请仅在可信局域网中�
 | `GET /api/status`、`GET/POST /api/settings` | 局域网 + 本机 | 运行状态、参数读取/保存 |
 | `GET /api/voices` | 局域网 + 本机 | Edge 音色列表 |
 | `POST /api/test` | 局域网 + 本机 | 管理台试听合成 |
-| `GET /api/requests` | 局域网 + 本机 | 最近请求摘要 |
+| `GET /api/requests` | 局域网 + 本机 | 最近请求记录（含文本原文与 TTS 音频元数据） |
+| `GET /api/requests/{id}/audio` | 局域网 + 本机 | 获取最近请求保存的 TTS 音频文件 |
 | `POST /api/cache/reset` | 局域网 + 本机 | 清空分段缓存 |
 | `GET/POST /api/autostart` | 局域网 + 本机 | 读取/修改 Windows 开机自启 |
 | `POST /api/open-data` | 局域网 + 本机 | 打开数据目录 |

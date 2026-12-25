@@ -53,6 +53,7 @@ pub fn admin_router(state: SharedState) -> Router {
         .route("/api/voices", get(admin::voices))
         .route("/api/test", post(admin::test_speech))
         .route("/api/requests", get(admin::requests))
+        .route("/api/requests/{id}/audio", get(admin::request_audio))
         .route("/api/cache/reset", post(admin::cache_reset))
         .route(
             "/api/autostart",
@@ -117,7 +118,7 @@ pub(crate) async fn synthesize_and_respond(
     let spoken_chars = prepared.synth_text.chars().count();
     let format_name = prepared.audio_format.as_str();
 
-    let record = |bytes: usize, status: u16, error: String| NewRecentRequest {
+    let record = |bytes: usize, status: u16, error: String, audio: Vec<u8>| NewRecentRequest {
         created_at: store::now_ms(),
         voice: prepared.voice.clone(),
         format: format_name.to_string(),
@@ -132,12 +133,18 @@ pub(crate) async fn synthesize_and_respond(
         segment_count,
         total_chars,
         error,
+        input_text: prepared.raw_input.clone(),
+        input_label: prepared.raw_label.clone(),
+        spoken_text: prepared.spoken_text.clone(),
+        audio,
     };
 
     match speech::synthesize(state, prepared).await {
         Ok(bytes) if !bytes.is_empty() => {
             let len = bytes.len();
-            state.store.record_request(&record(len, 200, String::new()));
+            state
+                .store
+                .record_request(&record(len, 200, String::new(), bytes.to_vec()));
             log_synthesis(prepared, raw_chars, len);
             audio_response(prepared, bytes)
         }
@@ -146,7 +153,7 @@ pub(crate) async fn synthesize_and_respond(
             crate::logging::log("WARN", detail);
             state
                 .store
-                .record_request(&record(0, 500, detail.to_string()));
+                .record_request(&record(0, 500, detail.to_string(), Vec::new()));
             ApiError::new(500, detail).into_response()
         }
         Err(error) => {
@@ -165,7 +172,7 @@ pub(crate) async fn synthesize_and_respond(
             );
             state
                 .store
-                .record_request(&record(0, status, error.message().to_string()));
+                .record_request(&record(0, status, error.message().to_string(), Vec::new()));
             ApiError::new(status, detail).into_response()
         }
     }

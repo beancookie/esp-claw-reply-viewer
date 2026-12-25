@@ -7,8 +7,10 @@
 use std::time::{Duration, Instant};
 
 use axum::Json;
-use axum::extract::State;
+use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, State};
+use axum::http::{HeaderName, HeaderValue, header};
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -235,6 +237,37 @@ pub async fn test_speech(
 pub async fn requests(State(state): State<SharedState>) -> Json<Value> {
     let requests = state.store.recent_requests(RECENT_LIMIT);
     Json(json!({ "requests": requests }))
+}
+
+/// `GET /api/requests/{id}/audio`: return the synthesized audio file stored
+/// with a recent request.
+pub async fn request_audio(
+    State(state): State<SharedState>,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let audio = state
+        .store
+        .request_audio(id)
+        .ok_or_else(|| ApiError::new(404, "audio not found"))?;
+    let format = config::AudioFormat::parse(&audio.format);
+    let (mime, extension) = match format {
+        Some(format) => (format.mime(), format.as_str()),
+        None => ("application/octet-stream", "bin"),
+    };
+    let mut response = Response::new(Body::from(audio.data));
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    if let Ok(disposition) =
+        HeaderValue::from_str(&format!("inline; filename=\"tts-{id}.{extension}\""))
+    {
+        headers.insert(header::CONTENT_DISPOSITION, disposition);
+    }
+    Ok(response)
 }
 
 /// `POST /api/cache/reset`

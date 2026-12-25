@@ -731,6 +731,28 @@ async fn invalid_voice_and_empty_audio_map_to_legacy_errors() {
     .await;
     assert_eq!(retry.status, StatusCode::OK);
     assert_eq!(retry.body, Bytes::from(format!("audio:{}", segments[0])));
+
+    let requests = call(&router, Method::GET, "/api/requests", None, true, &[]).await;
+    let payload = requests.json();
+    let items = payload["requests"].as_array().unwrap();
+    let failed_item = items
+        .iter()
+        .find(|item| item["status"] == 502)
+        .expect("failed segment request is recorded");
+    assert_eq!(failed_item["has_audio"], false);
+    assert_eq!(failed_item["input_text"], CHINESE_TEXT);
+    let failed_id = failed_item["id"].as_i64().unwrap();
+    let failed_audio = call(
+        &router,
+        Method::GET,
+        &format!("/api/requests/{failed_id}/audio"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(failed_audio.status, StatusCode::NOT_FOUND);
+    assert_eq!(failed_audio.json(), json!({ "detail": "audio not found" }));
 }
 
 #[tokio::test]
@@ -1005,6 +1027,40 @@ async fn admin_preview_voices_requests_and_cache_reset() {
     assert_eq!(items[0]["spoken_chars"], 9);
     assert_eq!(items[0]["bytes"], "audio:试听。试听一段文字".len());
     assert_eq!(items[0]["error"], "");
+    assert_eq!(items[0]["input_text"], "试听一段文字");
+    assert_eq!(items[0]["input_label"], "试听");
+    assert_eq!(items[0]["spoken_text"], "试听。试听一段文字");
+    assert_eq!(items[0]["has_audio"], true);
+    assert!(items[0].get("synth_text").is_none());
+    let audio_id = items[0]["id"].as_i64().unwrap();
+    let audio = call(
+        &router,
+        Method::GET,
+        &format!("/api/requests/{audio_id}/audio"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(audio.status, StatusCode::OK);
+    assert_eq!(header(&audio, "content-type"), "audio/mpeg");
+    assert_eq!(header(&audio, "cache-control"), "no-store");
+    assert_eq!(
+        header(&audio, "content-disposition"),
+        format!("inline; filename=\"tts-{audio_id}.mp3\"")
+    );
+    assert_eq!(audio.body, Bytes::from("audio:试听。试听一段文字"));
+    let missing_audio = call(
+        &router,
+        Method::GET,
+        "/api/requests/99999/audio",
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(missing_audio.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing_audio.json(), json!({ "detail": "audio not found" }));
 
     // Missing body for preview is a JSON 400.
     let bad = call(
@@ -1031,6 +1087,30 @@ async fn admin_preview_voices_requests_and_cache_reset() {
     )
     .await;
     assert_eq!(segment.status, StatusCode::OK);
+    let requests = call(&router, Method::GET, "/api/requests", None, true, &[]).await;
+    let payload = requests.json();
+    let item = &payload["requests"][0];
+    assert_eq!(item["input_text"], CHINESE_TEXT);
+    assert_eq!(item["input_label"], "测试");
+    assert_eq!(item["spoken_text"].as_str(), Some(spoken.as_str()));
+    assert_eq!(item["has_audio"], true);
+    let audio_id = item["id"].as_i64().unwrap();
+    let audio = call(
+        &router,
+        Method::GET,
+        &format!("/api/requests/{audio_id}/audio"),
+        None,
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(audio.status, StatusCode::OK);
+    assert_eq!(header(&audio, "content-type"), "audio/wav");
+    assert_eq!(
+        header(&audio, "content-disposition"),
+        format!("inline; filename=\"tts-{audio_id}.wav\"")
+    );
+    assert_eq!(audio.body, Bytes::from(format!("audio:{}", segments[0])));
     // Wait for all prefetched segments to finish before resetting.
     for index in 1..segments.len() {
         let response = call(
