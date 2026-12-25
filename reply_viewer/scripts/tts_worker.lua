@@ -5,8 +5,8 @@
 -- optional source label and optional zero-based segment index; the LAN service
 -- strips Markdown/URLs, prepends the label, truncates to `max_chars`, splits
 -- the spoken text and synthesizes the requested segment. The audio is streamed
--- into a unique file under the reply viewer data directory; `http.request`
--- fails without leaving the destination behind.
+-- into the caller-selected output path (the parent chooses DATA or the PSRAM
+-- RAM filesystem); `http.request` fails without leaving the destination behind.
 
 local http = require("http")
 

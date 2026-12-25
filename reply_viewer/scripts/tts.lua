@@ -7,8 +7,11 @@
 -- of it. This controller owns one reusable `audio.player` per active reply and
 -- an ordered FIFO queue of ready segments: it plays the first segment as soon
 -- as it arrives, keeps at most one next segment prefetched, and hands queued
--- segments to the same player in sequence. A new reply cancels old
--- synthesis/playback, closes that player and replaces the queued/cached audio.
+-- segments to the same player in sequence. Segmented MP3 audio is cached in
+-- the small PSRAM RAM filesystem when the firmware provides one, avoiding
+-- DATA flash/disk consumption; the cache falls back to DATA when it does not.
+-- A new reply cancels old synthesis/playback, closes that player and replaces
+-- the queued/cached audio.
 -- Failures are logged and never interrupt page rendering. The
 -- last successfully played reply name is stored in `tts_spoken`, so a reply
 -- that arrived while another App owned the screen is spoken once when the page
@@ -42,6 +45,9 @@ M.PA_OFF_DELAY_MS = 100
 M.TTS_DIR = "tts"
 M.TTS_SPOKEN_FILE = "tts_spoken"
 M.TTS_WORKER_FILE = "tts_worker.lua"
+-- The firmware RAMFS is only 512 KiB; compressed segments fit comfortably,
+-- while full-rate WAV segments can exceed it on their own.
+M.SEGMENT_CACHE_FORMAT = "mp3"
 -- ESP-VoCat v1.0 routes the speaker PA enable to GPIO4; the v1.2 board
 -- definition drives GPIO15 from the codec driver instead. Driving GPIO4 high
 -- is harmless where the pin is unused and enables sound on v1.0 hardware.
@@ -224,6 +230,30 @@ local function is_tts_artifact(name)
         name:match("^tts_%x+%.wav%.lua%-%x+%.part$") ~= nil
 end
 
+-- RAMFS names are owned by this controller too, including any transient file
+-- an interrupted HTTP download may have left behind.
+local function is_ramfs_artifact(name)
+    return name:match("^tts_%x+") ~= nil
+end
+
+-- The firmware mounts its PSRAM-backed RAM filesystem as the runtime temp root
+-- on PSRAM boards. os.tmpname both discovers that root and proves it writable.
+local function detect_ramfs_dir()
+    if type(os.tmpname) ~= "function" then
+        return nil
+    end
+    local ok, name = pcall(os.tmpname)
+    if not ok or type(name) ~= "string" or name == "" then
+        return nil
+    end
+    os.remove(name)
+    local dir = name:match("^(.*)[/\\][^/\\]+$")
+    if type(dir) ~= "string" or dir == "" or dir:sub(1, 1) ~= "/" then
+        return nil
+    end
+    return dir
+end
+
 local Controller = {}
 Controller.__index = Controller
 
@@ -253,6 +283,7 @@ function M.new(opts)
         worker_path = worker_path,
         log_prefix = opts.log_prefix or "[reply_viewer]",
         dir = storage.join_path(data_dir, M.TTS_DIR),
+        ramfs_dir = detect_ramfs_dir(),
         spoken_path = storage.join_path(data_dir, M.TTS_SPOKEN_FILE),
         audio_module = nil,
         audio_checked = false,
@@ -294,6 +325,7 @@ function M.new(opts)
         closed = false,
     }, Controller)
     self.spoken_name = self:_read_spoken()
+    self:_cleanup_audio_dir(nil)
     return self
 end
 
@@ -457,28 +489,37 @@ function Controller:_cleanup_audio_dir(keep)
             keep_set[path] = true
         end
     end
-    local items = storage.listdir(self.dir)
-    if not items then
-        return
-    end
-    for _, entry in ipairs(items) do
-        if entry.type == "file" and is_tts_artifact(entry.name) then
-            local path = storage.join_path(self.dir, entry.name)
-            if not keep_set[path] then
-                os.remove(path)
+    local function cleanup(dir, matcher)
+        if type(dir) ~= "string" or dir == "" then
+            return
+        end
+        local items = storage.listdir(dir)
+        if not items then
+            return
+        end
+        for _, entry in ipairs(items) do
+            if entry.type == "file" and matcher(entry.name) then
+                local path = storage.join_path(dir, entry.name)
+                if not keep_set[path] then
+                    os.remove(path)
+                end
             end
         end
     end
+    cleanup(self.dir, is_tts_artifact)
+    if self.ramfs_dir and self.ramfs_dir ~= self.dir then
+        cleanup(self.ramfs_dir, is_ramfs_artifact)
+    end
 end
 
-function Controller:_choose_output(format)
+function Controller:_choose_output(dir, format)
     local stamp = time.millis()
     if stamp <= self.last_output_stamp then
         stamp = self.last_output_stamp + 1
     end
     for _ = 1, 1000 do
         local name = string.format("tts_%08x.%s", stamp, format)
-        local path = storage.join_path(self.dir, name)
+        local path = storage.join_path(dir, name)
         if not storage.exists(path) then
             self.last_output_stamp = stamp
             return path
@@ -523,10 +564,22 @@ function Controller:_abort(path, message)
     if message then
         self:_log(message)
     end
+    local worker = self.worker
+    local playback = self.playback
+    local stale = {}
+    if type(path) == "string" and path ~= "" then
+        stale[#stale + 1] = path
+    end
+    if worker and type(worker.output) == "string" then
+        stale[#stale + 1] = worker.output
+    end
+    if playback and type(playback.output) == "string" then
+        stale[#stale + 1] = playback.output
+    end
     self:_close_player()
     self:_stop_worker()
-    if path then
-        os.remove(path)
+    for _, stale_path in ipairs(stale) do
+        os.remove(stale_path)
     end
     self.reply_name = nil
     self.settings = nil
@@ -675,17 +728,24 @@ function Controller:_restore_output_mute()
 end
 
 function Controller:_start_worker(settings, text, label, segment)
-    local made, mkdir_err = storage.mkdir(self.dir)
-    if not made then
-        self:_abort(nil, "tts failed: cannot create audio directory: " .. error_text(mkdir_err))
-        return false
+    local cache_dir = self.dir
+    local format = settings.format
+    local cache_name = "data"
+    if segment ~= nil and self.ramfs_dir then
+        cache_dir = self.ramfs_dir
+        format = M.SEGMENT_CACHE_FORMAT
+        cache_name = "ramfs"
     end
-    local output = self:_choose_output(settings.format)
-    if not output then
-        self:_abort(nil, "tts failed: cannot allocate audio file name")
-        return false
+    -- /ramfs is pre-mounted and firmware rejects mkdir on it, so only create
+    -- the directory when it is missing (such as the DATA fallback directory).
+    if not storage.exists(cache_dir) then
+        local made, mkdir_err = storage.mkdir(cache_dir)
+        if not made then
+            self:_abort(nil, "tts failed: cannot create audio directory: " .. error_text(mkdir_err))
+            return false
+        end
     end
-    local keep = { [output] = true }
+    local keep = {}
     if self.playback and self.playback.output then
         keep[self.playback.output] = true
     end
@@ -694,6 +754,12 @@ function Controller:_start_worker(settings, text, label, segment)
             keep[item.path] = true
         end
     end
+    local output = self:_choose_output(cache_dir, format)
+    if not output then
+        self:_abort(nil, "tts failed: cannot allocate audio file name")
+        return false
+    end
+    keep[output] = true
     self:_cleanup_audio_dir(keep)
 
     local worker_args = {
@@ -702,7 +768,7 @@ function Controller:_start_worker(settings, text, label, segment)
         model = settings.model,
         voice = settings.voice,
         api_key = settings.api_key,
-        format = settings.format,
+        format = format,
         speed = settings.speed,
         input = text,
         label = label,
@@ -732,10 +798,10 @@ function Controller:_start_worker(settings, text, label, segment)
     else
         self.next_fetch = nil
     end
-    self:_log(string.format("tts synth start engine=%s voice=%s format=%s speed=%.2f input_bytes=%d%s",
+    self:_log(string.format("tts synth start engine=%s voice=%s format=%s cache=%s speed=%.2f input_bytes=%d%s",
         settings.engine ~= "" and settings.engine or "server",
         settings.voice ~= "" and settings.voice or "default",
-        settings.format, settings.speed, #text,
+        format, cache_name, settings.speed, #text,
         segment ~= nil and string.format(" segment=%d", segment) or ""))
     return true
 end

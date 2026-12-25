@@ -74,7 +74,10 @@ lives in the device's writable App root and only adds three router rules.
   the remaining segments concurrently in the background and caches them in
   memory so later segment requests return quickly; the device starts playing
   segment 0 as soon as it arrives, queues one prefetched segment at a time for
-  ordered playback on one reusable player, and still speaks the full reply. A newer reply interrupts
+  ordered playback on one reusable player, and still speaks the full reply. On
+  PSRAM boards the active and prefetched MP3 segments are cached in the
+  firmware's `/ramfs` RAM filesystem (512 KiB, cleared on reboot); when it is
+  unavailable, the cache falls back to `<DATA>/reply_viewer/tts/`. A newer reply interrupts
   the current synthesis or playback and removes queued segments. Transient
   segment failures (network errors or HTTP 5xx) retry once; hard failures or
   HTTP 4xx abort the reply. Failures, an unreachable service or missing audio
@@ -173,9 +176,11 @@ without dropping any spoken content.
   and requested segment index and plays the returned audio. For Edge, the
   service pre-synthesizes the remaining segments of the reply concurrently and
   caches them in memory, so later segment requests are served quickly without
-  extra parallel requests or local cache on the device. A server without
-  segment headers is treated as returning one complete audio file, so an older
-  service still works.
+  extra parallel requests. The device caches the active and one prefetched
+  segment as MP3 under its PSRAM `/ramfs` when the firmware provides one,
+  otherwise under `<DATA>/reply_viewer/tts/` using `tts_format`. A server
+  without segment headers is treated as returning one complete audio file, so
+  an older service still works.
 - Explicit `"tts_engine": "kokoro"` (or `"tts_segment": false`) keeps the
   original single-request full-audio path, avoiding gaps from slow offline
   synthesis while still speaking the full reply.
@@ -243,7 +248,7 @@ accepts the same keys, and `config.json` takes priority over `args`:
 | `tts_engine` | empty | Optional server engine override: `edge` or `kokoro`; empty, `auto` or `server` follows the service default (`edge`) |
 | `tts_voice` | empty | Voice name; empty uses the selected engine's service default (Edge `zh-CN-XiaoxiaoNeural`, Kokoro `zf_001`). Edge accepts Microsoft voice names such as `zh-CN-XiaoxiaoNeural` or `zh-CN-YunxiNeural`; Kokoro accepts library ids such as `zf_001` or `zm_010`; the legacy `zh_CN-huayan-medium` maps to the service default |
 | `tts_model` | `tts-1` | Request `model` field |
-| `tts_format` | `wav` | Requested audio format, `wav` or `mp3`. `mp3` is about 6x smaller and works best for segmented playback on flash-constrained devices such as ESP-VoCat; WAV requires enough free space for two segments and a faster transfer than its playback bitrate |
+| `tts_format` | `wav` | Requested audio format, `wav` or `mp3`, for single-request/full audio and for segmented playback when `/ramfs` is unavailable. When PSRAM `/ramfs` is available, segmented playback always downloads MP3 segments there; full-rate WAV segments can exceed the 512 KiB RAMFS limit |
 | `tts_speed` | `1.0` | Passed to the LAN service, clamped to `0.5..2.0` |
 | `tts_max_chars` | `300` | Spoken body limit handed to the LAN service, `20..2000` UTF-8 characters |
 | `tts_timeout_ms` | `90000` | Per-request synthesis budget, `1000..120000` ms |
@@ -266,8 +271,11 @@ label and request options for one segment to the service, parses the segment
 headers and downloads the audio; all text cleanup, label composition,
 truncation, segmentation and synthesis happen in the `tts` service. The parent
 page polls the child job and the single reusable player state without blocking.
-Cached audio lives in `<DATA>/reply_viewer/tts/` and is bounded to at most two
-segment files (the currently playing file and one prefetched file).
+Segment audio is transient cache only: on PSRAM boards at most two MP3 segment
+files (the currently playing file and one prefetched file) live in the
+firmware's `/ramfs` RAM filesystem and are cleared on reboot. Without `/ramfs`
+the same two-file cache lives in `<DATA>/reply_viewer/tts/`; stale files from
+either location are removed when the page opens and after playback.
 
 ## Requirements
 
@@ -341,9 +349,10 @@ never reads a half-written file. Older replies and sidecars are pruned once a
 newer reply is committed. Pending questions live under `<DATA>/reply_viewer/pending/`, keyed by
 channel and chat. The optional font override is stored beside them at
 `<DATA>/reply_viewer/config.json` and is not part of the App package. Voice
-playback keeps at most two active segment files in `<DATA>/reply_viewer/tts/`
-(the playing audio and one prefetched segment) and records the last fully
-played reply name in `<DATA>/reply_viewer/tts_spoken`.
+playback keeps at most two active segment files in the PSRAM `/ramfs` when
+available (falling back to `<DATA>/reply_viewer/tts/`; the playing audio and
+one prefetched segment) and records the last fully played reply name in
+`<DATA>/reply_viewer/tts_spoken`.
 
 ## Notes
 
