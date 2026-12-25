@@ -17,6 +17,7 @@ let lastAutostartSupported = false;
 let shuttingDown = false;
 let liveBusy = false;
 let liveTimer = null;
+const requestNodeCaches = { row: new Map(), card: new Map() };
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -193,7 +194,8 @@ async function fetchJson(url, options = {}) {
 
 function setPill(state, text) {
   const pill = $('status-pill');
-  const base = 'badge badge-soft gap-1.5 py-2.5 ';
+  const base =
+    'badge badge-soft flex-1 justify-center gap-1.5 py-2.5 sm:flex-none ';
   if (state === 'ok') pill.className = base + 'badge-success';
   else if (state === 'error') pill.className = base + 'badge-error';
   else pill.className = base + 'badge-ghost';
@@ -445,6 +447,47 @@ function addTextCell(row, text, maxWidthClass = 'max-w-[220px]') {
   return wrap;
 }
 
+function requestFormat(item) {
+  return (
+    String(item.format || 'bin')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '') || 'bin'
+  );
+}
+
+function requestStatusBadge(item, size = 'badge-xs') {
+  const badge = document.createElement('span');
+  badge.className = `badge ${size} ${item.status === 200 ? 'badge-success' : 'badge-error'}`;
+  badge.textContent = String(item.status ?? '-');
+  return badge;
+}
+
+function buildRequestAudio(item, { mobile = false } = {}) {
+  const audioId = Number(item.id);
+  const src = `/api/requests/${audioId}/audio`;
+  const wrap = document.createElement('div');
+  wrap.className = mobile
+    ? 'flex flex-col gap-2 sm:flex-row sm:items-center'
+    : 'flex min-w-[220px] items-center gap-1.5';
+
+  const audio = document.createElement('audio');
+  audio.controls = true;
+  audio.preload = 'none';
+  audio.className = mobile ? 'w-full min-w-0 sm:flex-1' : 'w-44';
+  audio.src = src;
+  audio.title = `请求 #${audioId} 的 TTS 音频`;
+
+  const download = document.createElement('a');
+  download.href = src;
+  download.download = `tts-${audioId}.${requestFormat(item)}`;
+  download.className = mobile ? 'btn btn-sm w-full sm:w-auto' : 'btn btn-ghost btn-xs';
+  download.textContent = '下载';
+  download.title = '下载 TTS 音频文件';
+
+  wrap.append(audio, download);
+  return wrap;
+}
+
 function addAudioCell(row, item) {
   const cell = document.createElement('td');
   if (!item.has_audio) {
@@ -455,109 +498,242 @@ function addAudioCell(row, item) {
     row.appendChild(cell);
     return cell;
   }
-
-  const audioId = Number(item.id);
-  const format = String(item.format || 'bin')
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, '') || 'bin';
-  const src = `/api/requests/${audioId}/audio`;
-  const wrap = document.createElement('div');
-  wrap.className = 'flex min-w-[220px] items-center gap-1.5';
-
-  const audio = document.createElement('audio');
-  audio.controls = true;
-  audio.preload = 'none';
-  audio.className = 'w-44';
-  audio.src = src;
-  audio.title = `请求 #${audioId} 的 TTS 音频`;
-
-  const download = document.createElement('a');
-  download.href = src;
-  download.download = `tts-${audioId}.${format}`;
-  download.className = 'btn btn-ghost btn-xs';
-  download.textContent = '下载';
-  download.title = '下载 TTS 音频文件';
-
-  wrap.append(audio, download);
-  cell.appendChild(wrap);
+  cell.appendChild(buildRequestAudio(item));
   row.appendChild(cell);
   return cell;
 }
 
-function renderRequests(requests) {
-  const body = $('requests-body');
-  body.replaceChildren();
-  $('requests-summary').textContent = `共 ${requests.length} 条 · 最多保留最近 100 条记录（含文本原文与 TTS 音频文件） · 刷新于 ${formatClock(Date.now())}`;
+function requestMetaItem(label, value) {
+  const wrap = document.createElement('div');
+  wrap.className = 'min-w-0';
+  const dt = document.createElement('dt');
+  dt.className = 'text-[10.5px] text-base-content/45';
+  dt.textContent = label;
+  const dd = document.createElement('dd');
+  dd.className = 'mt-0.5 break-words font-mono text-[11px] text-base-content/80';
+  dd.textContent = value;
+  wrap.append(dt, dd);
+  return wrap;
+}
 
+function buildRequestRow(item) {
+  const row = document.createElement('tr');
+  row.className = 'hover:bg-base-200/40';
+  addCell(row, formatClock(item.created_at), 'whitespace-nowrap font-mono text-[11px]');
+  const voice = addCell(
+    row,
+    item.voice || '-',
+    'max-w-[190px] truncate font-mono text-[11px]',
+  );
+  voice.title = item.voice || '';
+  addCell(
+    row,
+    (item.format || '-').toUpperCase(),
+    'whitespace-nowrap font-mono text-[11px]',
+  );
+  const inputCell = addTextCell(row, item.input_text);
+  if (item.input_label || item.spoken_text) {
+    const details = [];
+    if (item.input_label) details.push(`label: ${item.input_label}`);
+    if (item.spoken_text) details.push(`播报文本: ${item.spoken_text}`);
+    if (details.length) {
+      inputCell.title = item.input_text
+        ? `${item.input_text}\n\n${details.join('\n')}`
+        : details.join('\n');
+    }
+  }
+  addAudioCell(row, item);
+  addCell(
+    row,
+    `${Number(item.speed || 0).toFixed(2)}x`,
+    'whitespace-nowrap text-right font-mono text-[11px]',
+  );
+  addCell(row, String(item.input_chars ?? 0), 'text-right font-mono text-[11px]');
+  addCell(row, String(item.spoken_chars ?? 0), 'text-right font-mono text-[11px]');
+  addCell(row, String(item.bytes ?? 0), 'text-right font-mono text-[11px]');
+  addCell(
+    row,
+    item.segment_count ? `${(item.segment_index ?? 0) + 1}/${item.segment_count}` : '整段',
+    'whitespace-nowrap text-[11px] text-base-content/65',
+  );
+
+  const statusCell = document.createElement('td');
+  statusCell.appendChild(requestStatusBadge(item));
+  row.appendChild(statusCell);
+
+  addCell(row, `${item.elapsed_ms ?? 0} ms`, 'whitespace-nowrap text-right font-mono text-[11px]');
+  const errorCell = addCell(
+    row,
+    item.error ? item.error : '—',
+    `max-w-[180px] truncate text-[11px] ${item.error ? 'text-error' : 'text-base-content/30'}`,
+  );
+  errorCell.title = item.error || '';
+  return row;
+}
+
+function buildRequestCard(item) {
+  const card = document.createElement('article');
+  card.className = 'min-w-0 rounded-box border border-base-300 bg-base-100 p-3 shadow-xs';
+
+  const head = document.createElement('div');
+  head.className = 'flex items-start justify-between gap-2';
+  const headInfo = document.createElement('div');
+  headInfo.className = 'min-w-0';
+  const time = document.createElement('div');
+  time.className = 'font-mono text-[11.5px] text-base-content/70';
+  time.textContent = `#${item.id} · ${formatClock(item.created_at)}`;
+  const badges = document.createElement('div');
+  badges.className = 'mt-1 flex flex-wrap items-center gap-1';
+  const formatBadge = document.createElement('span');
+  formatBadge.className = 'badge badge-ghost badge-xs font-mono';
+  formatBadge.textContent = (item.format || '-').toUpperCase();
+  const segmentBadge = document.createElement('span');
+  segmentBadge.className = 'badge badge-ghost badge-xs';
+  segmentBadge.textContent = item.segment_count
+    ? `分段 ${(item.segment_index ?? 0) + 1}/${item.segment_count}`
+    : '整段';
+  badges.append(formatBadge, segmentBadge);
+  headInfo.append(time, badges);
+  head.append(headInfo, requestStatusBadge(item, 'badge-sm'));
+
+  const textBlock = document.createElement('div');
+  textBlock.className = 'mt-2.5 rounded-field bg-base-200/40 p-2.5';
+  const textHead = document.createElement('div');
+  textHead.className = 'flex flex-wrap items-center gap-1.5';
+  const textLabel = document.createElement('span');
+  textLabel.className = 'text-[10.5px] font-medium text-base-content/50';
+  textLabel.textContent = '文本原文';
+  textHead.appendChild(textLabel);
+  if (item.input_label) {
+    const labelBadge = document.createElement('span');
+    labelBadge.className = 'badge badge-ghost badge-xs max-w-full truncate';
+    labelBadge.textContent = `label: ${item.input_label}`;
+    labelBadge.title = item.input_label;
+    textHead.appendChild(labelBadge);
+  }
+  const text = document.createElement('div');
+  text.className = `mt-1 max-h-36 overflow-y-auto whitespace-pre-wrap break-words text-[12.5px] leading-relaxed ${
+    item.input_text ? 'text-base-content/85' : 'text-base-content/30'
+  }`;
+  text.textContent = item.input_text || '—';
+  textBlock.append(textHead, text);
+
+  const audioBlock = document.createElement('div');
+  audioBlock.className = 'mt-2.5';
+  if (item.has_audio) {
+    audioBlock.appendChild(buildRequestAudio(item, { mobile: true }));
+  } else {
+    const empty = document.createElement('div');
+    empty.className =
+      'rounded-field border border-dashed border-base-300 px-2.5 py-2 text-[11px] text-base-content/35';
+    empty.textContent = '无音频文件';
+    audioBlock.appendChild(empty);
+  }
+
+  const meta = document.createElement('dl');
+  meta.className =
+    'mt-2.5 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-base-300/70 pt-2.5';
+  const voice = requestMetaItem('音色', item.voice || '-');
+  voice.className = 'col-span-2 min-w-0';
+  meta.append(
+    voice,
+    requestMetaItem('语速', `${Number(item.speed || 0).toFixed(2)}x`),
+    requestMetaItem(
+      '分段',
+      item.segment_count ? `${(item.segment_index ?? 0) + 1}/${item.segment_count}` : '整段',
+    ),
+    requestMetaItem('原始字数', String(item.input_chars ?? 0)),
+    requestMetaItem('播报字数', String(item.spoken_chars ?? 0)),
+    requestMetaItem('音频大小', `${formatBytes(item.bytes ?? 0)} (${item.bytes ?? 0} B)`),
+    requestMetaItem('耗时', `${item.elapsed_ms ?? 0} ms`),
+  );
+
+  card.append(head, textBlock, audioBlock, meta);
+  if (item.error) {
+    const error = document.createElement('div');
+    error.className =
+      'mt-2.5 break-words rounded-field border border-error/30 bg-error/10 px-2.5 py-2 text-[11px] leading-relaxed text-error';
+    error.textContent = `错误：${item.error}`;
+    card.appendChild(error);
+  }
+  return card;
+}
+
+function buildEmptyRequestRow() {
+  const row = document.createElement('tr');
+  row.dataset.emptyPlaceholder = '1';
+  const cell = addCell(
+    row,
+    '暂无合成请求记录',
+    'py-8 text-center text-[12px] text-base-content/45',
+  );
+  cell.colSpan = 13;
+  return row;
+}
+
+function buildEmptyRequestCard() {
+  const empty = document.createElement('div');
+  empty.dataset.emptyPlaceholder = '1';
+  empty.className =
+    'rounded-box border border-base-300 px-3 py-8 text-center text-[12px] text-base-content/45';
+  empty.textContent = '暂无合成请求记录';
+  return empty;
+}
+
+// Keep existing rows/cards (and their <audio> elements) connected across polls,
+// otherwise rebuilding the list interrupts playback every refresh cycle.
+function reconcileRequestContainer(container, cache, requests, buildNode, buildEmpty) {
   if (requests.length === 0) {
-    const row = document.createElement('tr');
-    const cell = addCell(
-      row,
-      '暂无合成请求记录',
-      'py-8 text-center text-[12px] text-base-content/45',
-    );
-    cell.colSpan = 13;
-    body.appendChild(row);
+    for (const entry of cache.values()) entry.node.remove();
+    cache.clear();
+    if (!container.firstElementChild) container.appendChild(buildEmpty());
     return;
   }
 
-  for (const item of requests) {
-    const row = document.createElement('tr');
-    row.className = 'hover:bg-base-200/40';
-    addCell(row, formatClock(item.created_at), 'whitespace-nowrap font-mono text-[11px]');
-    const voice = addCell(
-      row,
-      item.voice || '-',
-      'max-w-[190px] truncate font-mono text-[11px]',
-    );
-    voice.title = item.voice || '';
-    addCell(
-      row,
-      (item.format || '-').toUpperCase(),
-      'whitespace-nowrap font-mono text-[11px]',
-    );
-    const inputCell = addTextCell(row, item.input_text);
-    if (item.input_label || item.spoken_text) {
-      const details = [];
-      if (item.input_label) details.push(`label: ${item.input_label}`);
-      if (item.spoken_text) details.push(`播报文本: ${item.spoken_text}`);
-      if (details.length) {
-        inputCell.title = item.input_text
-          ? `${item.input_text}\n\n${details.join('\n')}`
-          : details.join('\n');
-      }
-    }
-    addAudioCell(row, item);
-    addCell(
-      row,
-      `${Number(item.speed || 0).toFixed(2)}x`,
-      'whitespace-nowrap text-right font-mono text-[11px]',
-    );
-    addCell(row, String(item.input_chars ?? 0), 'text-right font-mono text-[11px]');
-    addCell(row, String(item.spoken_chars ?? 0), 'text-right font-mono text-[11px]');
-    addCell(row, String(item.bytes ?? 0), 'text-right font-mono text-[11px]');
-    addCell(
-      row,
-      item.segment_count ? `${(item.segment_index ?? 0) + 1}/${item.segment_count}` : '整段',
-      'whitespace-nowrap text-[11px] text-base-content/65',
-    );
-
-    const statusCell = document.createElement('td');
-    const badge = document.createElement('span');
-    badge.className = `badge badge-xs ${item.status === 200 ? 'badge-success' : 'badge-error'}`;
-    badge.textContent = String(item.status ?? '-');
-    statusCell.appendChild(badge);
-    row.appendChild(statusCell);
-
-    addCell(row, `${item.elapsed_ms ?? 0} ms`, 'whitespace-nowrap text-right font-mono text-[11px]');
-    const errorCell = addCell(
-      row,
-      item.error ? item.error : '—',
-      `max-w-[180px] truncate text-[11px] ${item.error ? 'text-error' : 'text-base-content/30'}`,
-    );
-    errorCell.title = item.error || '';
-    body.appendChild(row);
+  for (const child of [...container.children]) {
+    if (child.dataset.emptyPlaceholder) child.remove();
   }
+
+  const liveIds = new Set(requests.map((item) => String(item.id)));
+  for (const [id, entry] of cache) {
+    if (!liveIds.has(id)) {
+      entry.node.remove();
+      cache.delete(id);
+    }
+  }
+
+  requests.forEach((item, index) => {
+    const id = String(item.id);
+    const fingerprint = JSON.stringify(item);
+    let entry = cache.get(id);
+    if (!entry || entry.fingerprint !== fingerprint) {
+      const node = buildNode(item);
+      node.dataset.requestNode = '1';
+      if (entry) entry.node.replaceWith(node);
+      entry = { node, fingerprint };
+      cache.set(id, entry);
+    }
+    const current = container.children[index] || null;
+    if (current !== entry.node) container.insertBefore(entry.node, current);
+  });
+}
+
+function renderRequests(requests) {
+  $('requests-summary').textContent = `共 ${requests.length} 条 · 最多保留最近 100 条记录（含文本原文与 TTS 音频文件） · 刷新于 ${formatClock(Date.now())}`;
+  reconcileRequestContainer(
+    $('requests-body'),
+    requestNodeCaches.row,
+    requests,
+    buildRequestRow,
+    buildEmptyRequestRow,
+  );
+  reconcileRequestContainer(
+    $('requests-cards'),
+    requestNodeCaches.card,
+    requests,
+    buildRequestCard,
+    buildEmptyRequestCard,
+  );
 }
 
 async function loadRequests(showError = false) {

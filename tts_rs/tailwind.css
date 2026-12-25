@@ -22,7 +22,7 @@
     @apply text-[11px] text-base-content/55;
   }
   .stat-value {
-    @apply mt-0.5 break-all font-mono text-[13px] font-medium text-base-content;
+    @apply mt-0.5 break-words font-mono text-[13px] font-medium whitespace-normal text-base-content;
   }
   .path-row {
     @apply flex min-w-0 items-center gap-2 py-1.5;
@@ -38,5 +38,31 @@
   }
   .code-chip {
     @apply rounded-field bg-base-300/60 px-1.5 py-0.5 font-mono text-[11.5px];
+  }
+}
+
+@media (max-width: 639px) {
+  /* Keep iOS Safari from zooming the page when an input gains focus. */
+  .input,
+  .select,
+  .textarea {
+    font-size: 16px;
+  }
+  .input-sm,
+  .select-sm {
+    height: 2.5rem;
+  }
+  .btn-sm,
+  .btn-xs {
+    height: auto;
+    min-height: 2.25rem;
+  }
+  .copy-btn {
+    min-height: 1.75rem;
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+  }
+  .tabs-box .tab {
+    min-height: 2.5rem;
   }
 }
