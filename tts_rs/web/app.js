@@ -2,8 +2,11 @@
 
 const API_HEADER = { 'X-Requested-With': 'esp-claw-tts' };
 const DEVICE_ADMIN_URL = 'http://172.16.1.54/#status';
+const TAB_NAMES = ['overview', 'settings', 'preview', 'requests', 'device'];
 
 const $ = (id) => document.getElementById(id);
+
+let activeTab = 'overview';
 
 let currentSettings = null;
 let voices = [];
@@ -573,6 +576,7 @@ async function previewSpeech() {
     download.download = `preview.${actualFormat}`;
     download.classList.remove('hidden');
 
+    $('preview-empty').classList.add('hidden');
     $('preview-info').textContent =
       `${actualVoice} · ${actualFormat.toUpperCase()} · 播报 ${spoken} 字 · ` +
       `${formatBytes(blob.size)} · ${Math.round(performance.now() - started)} ms`;
@@ -695,7 +699,9 @@ async function refreshLive() {
   if (shuttingDown || document.hidden || liveBusy) return;
   liveBusy = true;
   try {
-    await Promise.allSettled([loadStatus({ quiet: true }), loadRequests(false)]);
+    const tasks = [loadStatus({ quiet: true })];
+    if (activeTab === 'requests') tasks.push(loadRequests(false));
+    await Promise.allSettled(tasks);
   } finally {
     liveBusy = false;
   }
@@ -705,22 +711,98 @@ async function refreshAll(manual = false) {
   const spinner = $('status-spinner');
   if (manual) spinner.classList.remove('hidden');
   try {
-    await Promise.all([loadStatus({ quiet: !manual }), loadRequests(manual)]);
+    const tasks = [loadStatus({ quiet: !manual })];
+    if (activeTab === 'requests') tasks.push(loadRequests(manual));
+    else if (activeTab === 'preview') tasks.push(loadVoices(manual));
+    else if (activeTab === 'settings') tasks.push(loadSettings(manual));
+    if (activeTab === 'device') reloadDeviceAdmin();
+    await Promise.all(tasks);
   } finally {
     if (manual) spinner.classList.add('hidden');
+  }
+}
+
+function requestFrameSource(frame) {
+  return frame.dataset.src || DEVICE_ADMIN_URL;
+}
+
+function ensureDeviceAdminFrame() {
+  const frame = $('device-admin-frame');
+  if (!frame) return;
+  const target = requestFrameSource(frame);
+  if (!target) return;
+  if (!frame.dataset.loaded) {
+    frame.dataset.loaded = 'true';
+    frame.src = target;
   }
 }
 
 function reloadDeviceAdmin() {
   const frame = $('device-admin-frame');
   if (!frame) return;
+  const target = requestFrameSource(frame);
+  frame.dataset.loaded = 'true';
   frame.src = 'about:blank';
   window.setTimeout(() => {
-    frame.src = DEVICE_ADMIN_URL;
+    frame.src = target;
   }, 80);
 }
 
+function hashTab() {
+  const name = window.location.hash.replace(/^#/, '').toLowerCase();
+  if (name === 'status') return 'overview';
+  return TAB_NAMES.includes(name) ? name : 'overview';
+}
+
+function activateTab(name, { focus = false, updateHash = true, refresh = true } = {}) {
+  if (!TAB_NAMES.includes(name)) name = 'overview';
+  activeTab = name;
+  document.querySelectorAll('#main-tabs [role="tab"]').forEach((button) => {
+    const selected = button.dataset.tab === name;
+    button.setAttribute('aria-selected', selected ? 'true' : 'false');
+    button.tabIndex = selected ? 0 : -1;
+    if (selected && focus) button.focus();
+  });
+  for (const panelName of TAB_NAMES) {
+    const panel = $(`tab-${panelName}`);
+    if (panel) panel.classList.toggle('hidden', panelName !== name);
+  }
+  if (updateHash && window.location.hash !== `#${name}`) {
+    window.history.replaceState(null, '', `#${name}`);
+  }
+  if (name === 'device') {
+    ensureDeviceAdminFrame();
+  } else if (refresh && !shuttingDown) {
+    if (name === 'requests') loadRequests(false);
+    else if (name === 'overview') loadStatus({ quiet: true });
+  }
+  window.scrollTo({ top: 0 });
+}
+
+function onTabKeydown(event) {
+  const button = event.target.closest('#main-tabs [role="tab"]');
+  if (!button) return;
+  const index = TAB_NAMES.indexOf(button.dataset.tab);
+  if (index < 0) return;
+  let next = null;
+  if (event.key === 'ArrowRight') next = (index + 1) % TAB_NAMES.length;
+  else if (event.key === 'ArrowLeft') next = (index - 1 + TAB_NAMES.length) % TAB_NAMES.length;
+  else if (event.key === 'Home') next = 0;
+  else if (event.key === 'End') next = TAB_NAMES.length - 1;
+  if (next === null) return;
+  event.preventDefault();
+  activateTab(TAB_NAMES[next], { focus: true });
+}
+
 function bindEvents() {
+  document.querySelectorAll('#main-tabs [role="tab"]').forEach((button) => {
+    button.addEventListener('click', () => activateTab(button.dataset.tab));
+    button.addEventListener('keydown', onTabKeydown);
+  });
+  window.addEventListener('hashchange', () => {
+    const name = hashTab();
+    if (name !== activeTab) activateTab(name, { updateHash: false });
+  });
   $('refresh-btn').addEventListener('click', () => refreshAll(true));
   $('reload-device-btn').addEventListener('click', reloadDeviceAdmin);
   $('refresh-requests-btn').addEventListener('click', () => loadRequests(true));
@@ -747,6 +829,7 @@ function bindEvents() {
 
 async function init() {
   bindEvents();
+  activateTab(hashTab(), { updateHash: false, refresh: false });
   setPill('loading', '连接中…');
   await loadSettings(false);
   await Promise.all([loadStatus({ quiet: false }), loadRequests(false), loadVoices(false)]);

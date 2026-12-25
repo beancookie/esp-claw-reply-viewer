@@ -22,7 +22,9 @@ Docker, ffmpeg or temporary audio files are needed.
   cached.
 - **Admin console**: a built-in Chinese web UI and admin API at
   `http://<host>:5000` (Tailwind CSS 4 + DaisyUI 5, embedded in the binary),
-  reachable from loopback and the LAN. Mutating admin requests require
+  reachable from loopback and the LAN. The page is organized into tabs
+  (Overview / Settings / Preview / Recent requests / Device) and embeds the
+  device management page. Mutating admin requests require
   `X-Requested-With: esp-claw-tts` and a same-origin `Origin`; use it only on a
   trusted LAN.
 - **Windows desktop integration**: tray icon, single-instance behavior,
