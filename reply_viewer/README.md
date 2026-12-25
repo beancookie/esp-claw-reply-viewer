@@ -79,8 +79,9 @@ lives in the device's writable App root and only adds three router rules.
   firmware's `/ramfs` RAM filesystem (512 KiB, cleared on reboot); when it is
   unavailable, the cache falls back to `<DATA>/reply_viewer/tts/`. A newer reply interrupts
   the current synthesis or playback and removes queued segments. Transient
-  segment failures (network errors or HTTP 5xx) retry once; hard failures or
-  HTTP 4xx abort the reply. Failures, an unreachable service or missing audio
+  segment failures (network errors or HTTP 5xx) retry up to three times with
+  capped exponential backoff; hard failures or HTTP 4xx abort the reply.
+  Failures, an unreachable service or missing audio
   support are logged and silently ignored by the page. Leaving the page stops
   playback, cancels the request job and removes cached audio without touching
   the device volume; on the next open, a latest reply that was never
@@ -191,7 +192,8 @@ without dropping any spoken content.
   yet), and closes it only when the reply finishes, fails or is interrupted.
   The queue holds at most one prefetched segment behind the active playback;
   out-of-order or malformed segment metadata aborts the reply instead of
-  playing the wrong audio. Next-segment failures retry once before aborting.
+  playing the wrong audio. Next-segment failures retry up to three times with
+  backoff before aborting.
 - Page sync: while the current reply plays, the reply page follows the
   proportional spoken-character position reported through `X-Spoken-Chars` and
   `X-TTS-Total-Chars` (falling back to audio position and segment index on an
@@ -212,10 +214,11 @@ without dropping any spoken content.
   stays open, unmuted for the next playback, and its previous mute state
   restored on page close; if the module or pin is unavailable it logs once and
   keeps playing.
-- Transient segment failures (network errors and HTTP 5xx) retry once after a
-  short delay; hard failures and HTTP 4xx abort the reply. While a prefetched
-  segment fails and retries, the currently playing segment finishes; if the
-  failure is final, the reply is cleaned up and not marked spoken.
+- Transient segment failures (network errors and HTTP 5xx) retry up to three
+  times with capped exponential backoff (1s, 2s, 4s); hard failures and HTTP
+  4xx abort the reply. While a prefetched segment fails and retries, the
+  currently playing segment finishes; if the failure is final, the reply is
+  cleaned up and not marked spoken.
 - The spoken marker is written only after the final segment finishes, so a
   reply that failed to synthesize or play can be retried when the page opens
   again.
@@ -251,7 +254,7 @@ accepts the same keys, and `config.json` takes priority over `args`:
 | `tts_format` | `wav` | Requested audio format, `wav` or `mp3`, for single-request/full audio and for segmented playback when `/ramfs` is unavailable. When PSRAM `/ramfs` is available, segmented playback always downloads MP3 segments there; full-rate WAV segments can exceed the 512 KiB RAMFS limit |
 | `tts_speed` | `1.0` | Passed to the LAN service, clamped to `0.5..2.0` |
 | `tts_max_chars` | `300` | Spoken body limit handed to the LAN service, `20..2000` UTF-8 characters |
-| `tts_timeout_ms` | `90000` | Per-request synthesis budget, `1000..120000` ms |
+| `tts_timeout_ms` | `90000` | Per-request synthesis budget and worker HTTP idle timeout, `1000..120000` ms |
 | `tts_segment` | `true` | Boolean; request and prefetch segments for progressive playback. Set `false` (or pin `tts_engine` to `kokoro`) to roll back to one full-audio request |
 | `tts_api_key` | empty | Optional bearer token |
 
@@ -269,8 +272,10 @@ The page reads these settings when it opens and again whenever a new reply
 arrives. `scripts/tts_worker.lua` runs as a child job that posts the raw text,
 label and request options for one segment to the service, parses the segment
 headers and downloads the audio; all text cleanup, label composition,
-truncation, segmentation and synthesis happen in the `tts` service. The parent
-page polls the child job and the single reusable player state without blocking.
+truncation, segmentation and synthesis happen in the `tts` service. The worker
+uses the full `tts_timeout_ms` budget as its HTTP idle timeout (up to the
+firmware's 120s limit), so slow upstream synthesis is not cut off early. The
+parent page polls the child job and the single reusable player state without blocking.
 Segment audio is transient cache only: on PSRAM boards at most two MP3 segment
 files (the currently playing file and one prefetched file) live in the
 firmware's `/ramfs` RAM filesystem and are cleared on reboot. Without `/ramfs`

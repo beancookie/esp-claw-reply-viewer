@@ -22,7 +22,9 @@ local DEFAULT_SPEED = 1.0
 local DEFAULT_MAX_CHARS = 300
 local DEFAULT_MODEL = "tts-1"
 local MIN_TIMEOUT_MS, MAX_TIMEOUT_MS = 1000, 120000
-local MAX_IO_TIMEOUT_MS = 30000
+-- Firmware accepts io_timeout_ms up to 120000; use the full request budget so
+-- slow upstream synthesis is not cut off by a short socket idle timeout.
+local MAX_IO_TIMEOUT_MS = 120000
 local MIN_SPEED, MAX_SPEED = 0.5, 2.0
 local MIN_MAX_CHARS, MAX_MAX_CHARS = 20, 2000
 local MIN_MAX_BYTES, MAX_MAX_BYTES = 1024, 16 * 1024 * 1024

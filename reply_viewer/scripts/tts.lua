@@ -36,8 +36,9 @@ M.MAX_CHARS_MIN, M.MAX_CHARS_MAX = 20, 2000
 M.TIMEOUT_MS_MIN, M.TIMEOUT_MS_MAX = 1000, 120000
 M.SPEED_MIN, M.SPEED_MAX = 0.5, 2.0
 M.MAX_AUDIO_BYTES = 8 * 1024 * 1024
-M.SEGMENT_RETRY_LIMIT = 1
-M.SEGMENT_RETRY_DELAY_MS = 250
+M.SEGMENT_RETRY_LIMIT = 3
+M.SEGMENT_RETRY_DELAY_MS = 1000
+M.SEGMENT_RETRY_MAX_DELAY_MS = 8000
 M.POLL_MS = 120
 -- Keep the amplifier enabled briefly after the player closes so its output
 -- settles before PA is cut, avoiding a turn-off pop.
@@ -63,6 +64,12 @@ end
 
 local function round(value)
     return math.floor(value + 0.5)
+end
+
+-- Retry attempt 1..N backs off exponentially (1s, 2s, 4s, ...), capped.
+local function retry_delay_ms(attempt)
+    local power = math.max(0, math.min(8, (tonumber(attempt) or 1) - 1))
+    return math.min(M.SEGMENT_RETRY_DELAY_MS * (2 ^ power), M.SEGMENT_RETRY_MAX_DELAY_MS)
 end
 
 local function finite_number(value)
@@ -873,12 +880,13 @@ function Controller:_handle_worker_failure(worker, reason, retryable)
     local segment = worker.segment or 0
     if retryable and self.segmented and (self.retry_attempts or 0) < M.SEGMENT_RETRY_LIMIT then
         local attempt = (self.retry_attempts or 0) + 1
+        local delay = retry_delay_ms(attempt)
         self.retry_attempts = attempt
         self.retry_segment = segment
         self.retry_at = time.millis()
         self.next_fetch = segment
-        self:_log(string.format("tts synth retry %d/%d seg=%d: %s",
-            attempt, M.SEGMENT_RETRY_LIMIT, segment, tostring(reason)))
+        self:_log(string.format("tts synth retry %d/%d seg=%d in %dms: %s",
+            attempt, M.SEGMENT_RETRY_LIMIT, segment, delay, tostring(reason)))
         return
     end
     local detail = "tts synth failed: " .. tostring(reason)
@@ -1115,7 +1123,7 @@ function Controller:_poll_retry()
     if not self.reply_name or not self.retry_segment or not self.retry_at then
         return
     end
-    if time.elapsed_ms(self.retry_at) < M.SEGMENT_RETRY_DELAY_MS then
+    if time.elapsed_ms(self.retry_at) < retry_delay_ms(self.retry_attempts or 1) then
         return
     end
     local segment = self.retry_segment
