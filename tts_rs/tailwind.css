@@ -1,0 +1,42 @@
+@import "tailwindcss" source(none);
+@source "./web";
+
+@plugin "daisyui" {
+  themes: light --default, dark --prefersdark;
+  logs: false;
+}
+
+@theme static {
+  --font-sans: "Microsoft YaHei", "PingFang SC", "Source Han Sans CN", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "Consolas", ui-monospace, monospace;
+}
+
+@layer components {
+  .field-label {
+    @apply mb-1 block text-[13px] font-medium text-base-content;
+  }
+  .field-hint {
+    @apply mt-1 text-[11px] leading-relaxed text-base-content/55;
+  }
+  .stat-label {
+    @apply text-[11px] text-base-content/55;
+  }
+  .stat-value {
+    @apply mt-0.5 break-all font-mono text-[13px] font-medium text-base-content;
+  }
+  .path-row {
+    @apply flex min-w-0 items-center gap-2 py-1.5;
+  }
+  .path-label {
+    @apply w-14 shrink-0 text-[11px] text-base-content/55;
+  }
+  .path-value {
+    @apply min-w-0 flex-1 truncate font-mono text-[11.5px] leading-5 text-base-content/80;
+  }
+  .copy-btn {
+    @apply inline-flex h-5 shrink-0 cursor-pointer items-center rounded px-1 text-[10.5px] text-base-content/45 transition-colors hover:bg-base-300/60 hover:text-base-content;
+  }
+  .code-chip {
+    @apply rounded-field bg-base-300/60 px-1.5 py-0.5 font-mono text-[11.5px];
+  }
+}

@@ -9,6 +9,7 @@
 -- The header shows the question, a scheduled task's source label, or the
 -- default title. Tapping the header opens the full question in the content
 -- area, paged like the reply; tapping it again returns to the reply.
+-- Long-pressing the screen replays the current reply's voice from the start.
 --
 -- On circular and rounded panels every text line is wrapped against the chord
 -- width of the rows it occupies, so text stays inside the visible outline.
@@ -47,6 +48,9 @@ local FOOTER_TEXT_OPTICAL_SHIFT_RATIO = 0.14
 local EMPTY_FONT_MIN, EMPTY_FONT_MAX = 12, 36
 local POLL_MS = 400
 local WAIT_MS = 120
+local LONG_PRESS_MS = 600
+local LONG_PRESS_SLOP_RATIO = 0.08
+local LONG_PRESS_SLOP_MIN = 12
 local EDGE_PAD = 4
 local TEXT_PAD_RATIO = 0.33
 local TEXT_PAD_MIN, TEXT_PAD_MAX = 6, 16
@@ -605,6 +609,7 @@ local function run()
     local battery_show, battery_interval_ms = resolve_battery_settings()
 
     local text, current_name, lines, pages, page, dirty = "", nil, {}, 1, 1, true
+    local raw_reply_text, raw_reply_label = nil, nil
     local page_char_ranges, reply_chars = {}, 0
     local question = ""
     local label = ""
@@ -619,6 +624,10 @@ local function run()
     local battery_charging = false
     local battery_module_checked, battery_module = false, nil
     local battery_ready_logged = false
+    local long_press_slop = math.max(LONG_PRESS_SLOP_MIN,
+        round(math.min(width, height) * LONG_PRESS_SLOP_RATIO))
+    local long_press = nil
+    local suppress_tap = false
     local running, stopped = true, false
 
     local function showing_question()
@@ -656,6 +665,8 @@ local function run()
     end
 
     local function apply_reply(value, question_value, label_value)
+        raw_reply_text = value
+        raw_reply_label = label_value
         text = normalize(value)
         question = normalize(question_value or "")
         label = normalize(label_value or "")
@@ -683,6 +694,38 @@ local function run()
         end
         update_header()
         dirty = true
+    end
+
+    local function resolve_tts_settings()
+        if not tts_ctl or not tts or type(tts.resolve_settings) ~= "function" then
+            return nil
+        end
+        local ok, settings = pcall(tts.resolve_settings, load_config(), app_args)
+        if not ok or type(settings) ~= "table" then
+            return nil
+        end
+        local max_chars = tonumber(settings.max_chars)
+        if max_chars and max_chars > 0 then
+            tts_max_chars = max_chars
+        end
+        return settings
+    end
+
+    local function replay_current_reply()
+        if not tts_ctl or type(current_name) ~= "string" or current_name == ""
+                or type(raw_reply_text) ~= "string" then
+            return false
+        end
+        if type(tts_ctl.replay_reply) ~= "function" then
+            return false
+        end
+        local settings = resolve_tts_settings()
+        if not settings then
+            return false
+        end
+        local ok, replayed = pcall(tts_ctl.replay_reply, tts_ctl,
+            current_name, raw_reply_text, raw_reply_label, settings)
+        return ok and replayed == true
     end
 
     local function battery_close()
@@ -814,15 +857,9 @@ local function run()
             end
         end
         apply_reply(value, question_value, label_value)
-        if tts_ctl and type(tts.resolve_settings) == "function" then
-            local ok_settings, settings = pcall(tts.resolve_settings, load_config(), app_args)
-            if ok_settings and type(settings) == "table" then
-                local max_chars = tonumber(settings.max_chars)
-                if max_chars and max_chars > 0 then
-                    tts_max_chars = max_chars
-                end
-                pcall(tts_ctl.play_reply, tts_ctl, name, value, label_value, settings)
-            end
+        local settings = resolve_tts_settings()
+        if settings then
+            pcall(tts_ctl.play_reply, tts_ctl, name, value, label_value, settings)
         end
         return true
     end
@@ -1061,9 +1098,53 @@ local function run()
         screen:endFrame()
     end
 
+    local function long_press_distance(x, y)
+        local dx = x - long_press.x
+        local dy = y - long_press.y
+        return dx * dx + dy * dy
+    end
+
+    local function fire_long_press()
+        if not long_press or long_press.fired then
+            return false
+        end
+        if time.elapsed_ms(long_press.started) < LONG_PRESS_MS then
+            return false
+        end
+        long_press.fired = true
+        suppress_tap = true
+        local replayed = replay_current_reply()
+        print(string.format("[reply_viewer] long press replay %s (%s)",
+            current_name or "?", replayed and "started" or "ignored"))
+        return true
+    end
+
     local function handle(event)
-        if event.type == "tap" then
-            if question ~= "" and event.y <= layout.header_hit_bottom then
+        if event.type == "down" then
+            suppress_tap = false
+            long_press = {
+                id = event.id,
+                x = event.x,
+                y = event.y,
+                started = time.millis(),
+                fired = false,
+            }
+        elseif event.type == "move" then
+            if long_press and not long_press.fired
+                    and (event.id == long_press.id or event.id == nil)
+                    and long_press_distance(event.x, event.y)
+                        > long_press_slop * long_press_slop then
+                long_press = nil
+            end
+        elseif event.type == "up" then
+            if long_press and (event.id == long_press.id or event.id == nil) then
+                fire_long_press()
+                long_press = nil
+            end
+        elseif event.type == "tap" then
+            if suppress_tap then
+                suppress_tap = false
+            elseif question ~= "" and event.y <= layout.header_hit_bottom then
                 question_open = not question_open
                 if question_open then
                     question_page = 1
@@ -1075,10 +1156,15 @@ local function run()
                 turn(1)
             end
         elseif event.type == "swipe" then
-            if event.direction == "left" then
-                turn(1)
-            elseif event.direction == "right" then
-                turn(-1)
+            local long_press_fired = long_press and long_press.fired
+            long_press = nil
+            suppress_tap = false
+            if not long_press_fired then
+                if event.direction == "left" then
+                    turn(1)
+                elseif event.direction == "right" then
+                    turn(-1)
+                end
             end
         end
     end
@@ -1095,6 +1181,7 @@ local function run()
         for event in screen:events() do
             handle(event)
         end
+        fire_long_press()
 
         local now = time.millis()
         if time.elapsed_ms(poll_at) >= POLL_MS then

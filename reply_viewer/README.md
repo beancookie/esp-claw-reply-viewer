@@ -115,8 +115,13 @@ recalculated for the chosen size.
 | Tap the top question bar | Show the full question; tap again to return to the reply |
 | Tap the left half or swipe right | Previous page |
 | Tap the right half or swipe left | Next page |
+| Long-press the screen for about 0.6 s | Replay the current reply's voice from the start; leaves paging and the question view unchanged |
 
-The reply page otherwise changes only to follow voice playback. The footer shows `page / pages` for the active reply or question view. When the
+Holding the screen for about 0.6 s replays the current reply's voice from the
+start; if it is already playing, playback restarts from segment 0. It also works
+while the question view is open, and does nothing for an empty reply or when
+voice playback is disabled. The reply page otherwise changes only to follow
+voice playback. The footer shows `page / pages` for the active reply or question view. When the
 board exposes a BQ27220 fuel gauge on I2C port 0 address `0x55`, the footer also
 shows a battery icon and percentage, refreshed every 5 seconds; it turns red at
 20% or below and disappears if the gauge cannot be read. While the gauge reports

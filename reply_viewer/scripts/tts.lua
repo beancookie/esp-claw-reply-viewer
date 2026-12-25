@@ -12,7 +12,7 @@
 -- Failures are logged and never interrupt page rendering. The
 -- last successfully played reply name is stored in `tts_spoken`, so a reply
 -- that arrived while another App owned the screen is spoken once when the page
--- next opens.
+-- next opens. A manual replay bypasses that marker and restarts from segment 0.
 
 local storage = require("storage")
 local time = require("time")
@@ -1134,6 +1134,26 @@ function Controller:_poll_player()
     end
 end
 
+-- Cancel any active speech and begin a fresh request for `name` from segment 0.
+function Controller:_begin_reply(name, text, label, settings)
+    self:_cancel_active()
+    self.reply_name = name
+    self.settings = settings
+    local label_text = type(label) == "string" and label or nil
+    self.input_text = text
+    self.input_label = label_text
+    self.queue = {}
+    self.next_play = 0
+    self.segmented = settings.segment ~= false and settings.engine ~= "kokoro"
+    self.segment_count = nil
+    self.next_fetch = 0
+    self.retry_segment = nil
+    self.retry_at = nil
+    self.retry_attempts = 0
+    self.pending_failure = nil
+    return self:_start_worker(settings, text, label_text, self.segmented and 0 or nil)
+end
+
 -- Queue or replace speech for one stored reply. `name` is the reply file name;
 -- `text` is the raw reply body and `label` is an optional raw source label.
 -- The LAN service owns text cleanup, label composition, truncation, segment
@@ -1160,22 +1180,30 @@ function Controller:play_reply(name, text, label, settings)
         return
     end
 
-    self:_cancel_active()
-    self.reply_name = name
-    self.settings = settings
-    local label_text = type(label) == "string" and label or nil
-    self.input_text = text
-    self.input_label = label_text
-    self.queue = {}
-    self.next_play = 0
-    self.segmented = settings.segment ~= false and settings.engine ~= "kokoro"
-    self.segment_count = nil
-    self.next_fetch = 0
-    self.retry_segment = nil
-    self.retry_at = nil
-    self.retry_attempts = 0
-    self.pending_failure = nil
-    self:_start_worker(settings, text, label_text, self.segmented and 0 or nil)
+    self:_begin_reply(name, text, label, settings)
+end
+
+-- Manually replay a stored reply from the beginning, interrupting any current
+-- synthesis or playback. The spoken marker is left untouched so a replay does
+-- not cause the page to repeat the reply after a restart.
+function Controller:replay_reply(name, text, label, settings)
+    if self.closed or type(name) ~= "string" or name == "" then
+        return false
+    end
+    settings = settings or M.resolve_settings()
+    if not settings.enabled then
+        self:_cancel_if_active()
+        return false
+    end
+    if type(text) ~= "string" or not text:match("%S") then
+        self:_cancel_if_active()
+        return false
+    end
+    if not self:_ensure_modules() then
+        self:_cancel_if_active()
+        return false
+    end
+    return self:_begin_reply(name, text, label, settings)
 end
 
 function Controller:poll()

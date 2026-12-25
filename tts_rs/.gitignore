@@ -1,0 +1,5 @@
+# Rust build output
+/target/
+
+# Node tooling; web/styles.css is committed on purpose so `cargo build` needs no Node.
+/node_modules/

@@ -1,0 +1,335 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>ESP-Claw TTS 管理台</title>
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" href="/favicon.ico" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body class="min-h-screen bg-base-200 font-sans text-base-content antialiased">
+    <div class="mx-auto flex max-w-[1440px] flex-col gap-4 p-3 sm:p-5 lg:p-6">
+      <!-- 顶栏 -->
+      <header class="flex flex-wrap items-center gap-3">
+        <img src="/favicon.ico" alt="" class="h-9 w-9 shrink-0 rounded-field" />
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <h1 class="text-[20px] font-semibold leading-tight tracking-tight sm:text-[22px]">ESP-Claw TTS 管理台</h1>
+            <span class="badge badge-ghost badge-sm font-mono">edge-tts</span>
+          </div>
+          <p class="mt-0.5 text-[11.5px] leading-relaxed text-base-content/55">
+            局域网语音合成服务 · 设备接口 <code class="code-chip">POST /v1/audio/speech</code> · 健康检查
+            <code class="code-chip">GET /health</code>
+          </p>
+        </div>
+        <span id="status-pill" class="badge badge-soft badge-ghost gap-1.5 py-2.5">
+          <span id="status-spinner" class="loading loading-spinner loading-xs hidden"></span>
+          <span id="status-dot" class="inline-block h-2 w-2 rounded-full bg-base-content/30"></span>
+          <span id="status-text">连接中…</span>
+        </span>
+        <button id="refresh-btn" type="button" class="btn btn-sm">刷新</button>
+      </header>
+
+      <div id="degraded-banner" class="alert alert-warning hidden text-[12px] leading-relaxed">
+        <span class="font-semibold">数据库降级：</span>
+        <span id="degraded-text">设置与最近请求暂存于内存，重启后不会保留。</span>
+      </div>
+
+      <main class="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        <!-- 运行状态 -->
+        <section class="card order-1 border border-base-300 bg-base-100 shadow-sm xl:order-2">
+          <div class="card-body gap-3 p-4">
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="card-title text-[14px]">运行状态</h2>
+              <span id="status-version" class="badge badge-ghost badge-sm font-mono">v-</span>
+            </div>
+            <dl class="grid grid-cols-2 gap-x-4 gap-y-3">
+              <div class="min-w-0">
+                <dt class="stat-label">运行时间</dt>
+                <dd id="stat-uptime" class="stat-value">-</dd>
+              </div>
+              <div class="min-w-0">
+                <dt class="stat-label">监听地址</dt>
+                <dd id="stat-listen" class="stat-value">-</dd>
+              </div>
+            </dl>
+            <div class="rounded-field border border-base-300 bg-base-200/40 px-2 py-1">
+              <div class="path-row">
+                <span class="path-label">数据目录</span>
+                <code id="stat-data-dir" class="path-value">-</code>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy="stat-data-dir"
+                  data-copy-label="数据目录"
+                  title="复制完整路径"
+                >复制</button>
+              </div>
+              <div class="path-row border-t border-base-300/50">
+                <span class="path-label">数据库</span>
+                <code id="stat-db" class="path-value">-</code>
+                <span id="stat-db-state" class="badge badge-success badge-xs shrink-0">正常</span>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy="stat-db"
+                  data-copy-label="数据库路径"
+                  title="复制完整路径"
+                >复制</button>
+              </div>
+              <div class="path-row border-t border-base-300/50">
+                <span class="path-label">日志</span>
+                <code id="stat-log" class="path-value">-</code>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy="stat-log"
+                  data-copy-label="日志路径"
+                  title="复制完整路径"
+                >复制</button>
+              </div>
+            </div>
+            <div class="rounded-field border border-base-300 bg-base-200/60 px-3 py-2 text-[11px] leading-relaxed text-base-content/60">
+              管理页面与管理 API 支持局域网访问；写操作会校验 <code class="code-chip">X-Requested-With</code> 请求头与同源
+              <code class="code-chip">Origin</code>，请仅在可信局域网中使用。设备接口为 <code class="code-chip">/health</code> 和
+              <code class="code-chip">/v1/audio/speech</code>。
+            </div>
+          </div>
+        </section>
+
+        <!-- 运行参数 -->
+        <section class="card order-2 border border-base-300 bg-base-100 shadow-sm xl:order-1 xl:col-span-2">
+          <div class="card-body gap-3 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="card-title text-[14px]">运行参数</h2>
+                <p class="mt-0.5 text-[11px] text-base-content/55">保存后立即生效，并持久化到本机 SQLite；同时兼容原有环境变量默认值。</p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button id="reload-settings-btn" type="button" class="btn btn-ghost btn-xs">重新读取</button>
+                <button id="save-settings-btn" type="button" class="btn btn-primary btn-sm">保存参数</button>
+              </div>
+            </div>
+            <form id="settings-form" class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3" autocomplete="off">
+              <label class="block sm:col-span-2 lg:col-span-1">
+                <span class="field-label">默认音色</span>
+                <input id="set-default-voice" class="input input-sm w-full font-mono text-[12px]" list="voice-list" placeholder="zh-CN-XiaoxiaoNeural" spellcheck="false" />
+                <span class="field-hint">Edge 音色短名，例如 zh-CN-XiaoxiaoNeural。旧别名 zf_001 / zh_CN-huayan-medium 会自动指向该音色。</span>
+              </label>
+              <label class="block">
+                <span class="field-label">默认最大字符数</span>
+                <input id="set-default-max-chars" type="number" min="20" max="2000" step="1" class="input input-sm w-full" />
+                <span class="field-hint">范围 20–2000；请求未传 max_chars 时使用。</span>
+              </label>
+              <label class="block">
+                <span class="field-label">Edge 并发上限</span>
+                <input id="set-edge-concurrency" type="number" min="1" max="8" step="1" class="input input-sm w-full" />
+                <span class="field-hint">同时进行的 Edge 合成请求数，范围 1–8。</span>
+              </label>
+              <label class="block">
+                <span class="field-label">首段字符数</span>
+                <input id="set-first-segment-chars" type="number" min="10" max="300" step="1" class="input input-sm w-full" />
+                <span class="field-hint">分段播报第一段的最大长度，范围 10–300，且不能大于普通分段长度。</span>
+              </label>
+              <label class="block">
+                <span class="field-label">普通分段字符数</span>
+                <input id="set-segment-chars" type="number" min="20" max="300" step="1" class="input input-sm w-full" />
+                <span class="field-hint">后续每段的最大长度，范围 20–300。</span>
+              </label>
+              <label class="block">
+                <span class="field-label">分段缓存 TTL（秒）</span>
+                <input id="set-cache-ttl-s" type="number" min="5" max="3600" step="1" class="input input-sm w-full" />
+                <span class="field-hint">缓存条目闲置超过该秒数后回收，范围 5–3600。</span>
+              </label>
+              <label class="block">
+                <span class="field-label">分段缓存上限（MiB）</span>
+                <input id="set-cache-max-mib" type="number" min="1" max="512" step="1" class="input input-sm w-full" />
+                <span class="field-hint">1 MiB = 1,048,576 字节；范围 1–512 MiB，超出按最近最少使用淘汰。</span>
+              </label>
+            </form>
+          </div>
+        </section>
+
+        <!-- 试听合成 -->
+        <section class="card order-3 border border-base-300 bg-base-100 shadow-sm xl:col-span-2">
+          <div class="card-body gap-3 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="card-title text-[14px]">试听合成</h2>
+                <p class="mt-0.5 text-[11px] text-base-content/55">与设备接口使用同一套文本清理、参数校验和 Edge 合成流程，返回音频可直接播放。</p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <span id="voice-count" class="text-[11px] text-base-content/50">音色未加载</span>
+                <button id="refresh-voices-btn" type="button" class="btn btn-ghost btn-xs">刷新音色列表</button>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <label class="block sm:col-span-2">
+                <span class="field-label">音色</span>
+                <select id="preview-voice" class="select select-sm w-full font-mono text-[12px]"></select>
+              </label>
+              <label class="block">
+                <span class="field-label">输出格式</span>
+                <select id="preview-format" class="select select-sm w-full">
+                  <option value="wav">WAV（24 kHz / 16-bit / 单声道）</option>
+                  <option value="mp3">MP3（Edge 原始音频）</option>
+                </select>
+              </label>
+              <label class="block">
+                <span class="field-label">语速（倍率）</span>
+                <input id="preview-speed" type="number" min="0.5" max="2" step="0.05" value="1" class="input input-sm w-full" />
+                <span class="field-hint">0.5–2.0，1 为正常速度。</span>
+              </label>
+              <label class="block sm:col-span-2 lg:col-span-4">
+                <span class="field-label">播报前缀（label，可选）</span>
+                <input id="preview-label" class="input input-sm w-full" maxlength="160" placeholder="例如：测试消息" />
+                <span class="field-hint">会先于正文播报；正文中的 Markdown、代码块和链接会按设备规则清理。</span>
+              </label>
+            </div>
+            <label class="block">
+              <span class="field-label">测试文本</span>
+              <textarea id="preview-text" rows="3" class="textarea textarea-bordered w-full text-[13px] leading-relaxed" placeholder="输入要试听的文本…">你好，这是 ESP-Claw TTS 的试听语音。**支持 Markdown 清理**，也支持分段播报。</textarea>
+              <span class="field-hint">最大 32 KiB UTF-8；空文本或清理后无内容会返回 400。</span>
+            </label>
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="preview-btn" type="button" class="btn btn-primary btn-sm">
+                <span id="preview-spinner" class="loading loading-spinner loading-xs hidden"></span>
+                <span id="preview-btn-text">试听合成</span>
+              </button>
+              <a id="preview-download" class="btn btn-ghost btn-sm hidden" download="preview.wav">下载试听音频</a>
+              <span id="preview-info" class="min-w-0 flex-1 text-[11px] text-base-content/55"></span>
+            </div>
+            <audio id="preview-audio" class="hidden w-full" controls preload="metadata"></audio>
+          </div>
+        </section>
+
+        <!-- 缓存与系统操作 -->
+        <section class="card order-4 border border-base-300 bg-base-100 shadow-sm xl:order-3">
+          <div class="card-body gap-3 p-4">
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="card-title text-[14px]">分段缓存与系统</h2>
+              <button id="cache-reset-btn" type="button" class="btn btn-ghost btn-xs">清空缓存</button>
+            </div>
+            <div class="stats stats-vertical overflow-hidden rounded-field border border-base-300 bg-base-200/50 sm:stats-horizontal xl:stats-vertical">
+              <div class="stat px-3 py-2">
+                <div class="stat-title text-[10.5px]">缓存占用</div>
+                <div id="cache-bytes" class="stat-value text-[15px]">-</div>
+                <div id="cache-limit" class="stat-desc text-[10.5px]">-</div>
+              </div>
+              <div class="stat px-3 py-2">
+                <div class="stat-title text-[10.5px]">条目 / 分段</div>
+                <div id="cache-entries" class="stat-value text-[15px]">-</div>
+                <div id="cache-inflight" class="stat-desc text-[10.5px]">-</div>
+              </div>
+            </div>
+
+            <div class="rounded-field border border-base-300 bg-base-200/40 px-3 py-2.5">
+              <label class="flex cursor-pointer items-start justify-between gap-3">
+                <span class="min-w-0">
+                  <span class="block text-[12px] font-medium">开机自动启动</span>
+                  <span id="autostart-hint" class="mt-0.5 block text-[10.5px] leading-relaxed text-base-content/55">登录 Windows 后自动在托盘运行，不打开浏览器。</span>
+                </span>
+                <input id="autostart-toggle" type="checkbox" class="toggle toggle-primary toggle-sm shrink-0" disabled />
+              </label>
+              <p id="autostart-command" class="mt-1.5 break-all font-mono text-[10px] leading-relaxed text-base-content/40"></p>
+            </div>
+
+            <div class="mt-auto flex flex-wrap gap-2">
+              <button id="open-data-btn" type="button" class="btn btn-sm flex-1">打开数据目录</button>
+              <button id="restart-btn" type="button" class="btn btn-warning btn-sm flex-1">重启服务</button>
+              <button id="shutdown-btn" type="button" class="btn btn-error btn-sm flex-1">退出服务</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 最近请求 -->
+        <section class="card order-5 border border-base-300 bg-base-100 shadow-sm xl:col-span-3">
+          <div class="card-body gap-3 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="card-title text-[14px]">最近请求</h2>
+                <p id="requests-summary" class="mt-0.5 text-[11px] text-base-content/55">最多保留最近 100 条合成摘要（仅元数据，不保存音频）。</p>
+              </div>
+              <button id="refresh-requests-btn" type="button" class="btn btn-ghost btn-xs">刷新列表</button>
+            </div>
+            <div class="max-h-[420px] overflow-auto rounded-field border border-base-300">
+              <table class="table table-xs table-pin-rows">
+                <thead>
+                  <tr class="bg-base-200/60 text-[11px]">
+                    <th>时间</th>
+                    <th>音色</th>
+                    <th>格式</th>
+                    <th class="text-right">语速</th>
+                    <th class="text-right">原始字数</th>
+                    <th class="text-right">播报字数</th>
+                    <th class="text-right">音频字节</th>
+                    <th>分段</th>
+                    <th>状态</th>
+                    <th class="text-right">耗时</th>
+                    <th>错误</th>
+                  </tr>
+                </thead>
+                <tbody id="requests-body">
+                  <tr>
+                    <td colspan="11" class="py-8 text-center text-[12px] text-base-content/45">加载中…</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 设备管理 -->
+        <section class="card order-6 border border-base-300 bg-base-100 shadow-sm xl:col-span-3">
+          <div class="card-body gap-3 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="min-w-0">
+                <h2 class="card-title text-[14px]">设备管理</h2>
+                <p class="mt-0.5 text-[11px] text-base-content/55">
+                  内嵌 ESP-Claw 设备管理页面
+                  <a
+                    href="http://172.16.1.54/#status"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="link link-primary break-all font-mono"
+                  >http://172.16.1.54/#status</a>
+                </p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button id="reload-device-btn" type="button" class="btn btn-ghost btn-xs">刷新页面</button>
+                <a
+                  href="http://172.16.1.54/#status"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn btn-sm"
+                >新窗口打开</a>
+              </div>
+            </div>
+            <iframe
+              id="device-admin-frame"
+              src="http://172.16.1.54/#status"
+              title="ESP-Claw 设备管理"
+              class="block h-[820px] min-h-[560px] w-full rounded-field border border-base-300 bg-base-100"
+              referrerpolicy="no-referrer"
+            ></iframe>
+            <p class="text-[10.5px] leading-relaxed text-base-content/45">
+              设备页面与本管理台不同源；若内嵌区域无法显示，请确认设备
+              <code class="code-chip">172.16.1.54</code> 在线后点击“新窗口打开”。
+            </p>
+          </div>
+        </section>
+      </main>
+
+      <footer class="flex flex-wrap items-center justify-between gap-2 pb-2 text-[10.5px] text-base-content/40">
+        <span>ESP-Claw TTS · Rust + Edge TTS · 纯 Rust MP3→WAV（无 Python / ffmpeg / 临时文件）</span>
+        <span>API 错误统一返回 <code class="code-chip">{"detail": "..."}</code></span>
+      </footer>
+    </div>
+
+    <datalist id="voice-list"></datalist>
+    <div id="toast-wrap" class="pointer-events-none fixed bottom-4 right-4 z-50 flex w-[min(360px,calc(100vw-2rem))] flex-col gap-2"></div>
+  </body>
+</html>
